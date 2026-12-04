@@ -1260,6 +1260,7 @@ class PandaHub:
         variant=None,
         dtypes=None,
         columns: list[str] | None = None,
+        exclude_columns: list[str] | None = None,
     ) -> None:
         """
         Load one element table from the database into ``net``.
@@ -1275,7 +1276,20 @@ class PandaHub:
             are only post-processed together (e.g. `q_max_characteristic`
             and `q_min_characteristic`) must both be included or both
             omitted. ``None`` (default) fetches every stored property.
+        exclude_columns : list[str] or None, optional
+            If given, all stored properties except these are fetched, e.g. to
+            leave out large embedded documents. ``index`` and ``net_id`` can't
+            be excluded. The same rule for properties post-processed together
+            applies. Can't be combined with ``columns``.
+
+        Raises
+        ------
+        ValueError
+            If both ``columns`` and ``exclude_columns`` are given.
         """
+        if columns is not None and exclude_columns is not None:
+            msg = "columns and exclude_columns can't be combined"
+            raise ValueError(msg)
         if only_tables is not None and element_type not in only_tables:
             return
         if not include_results and element_type.startswith("res_"):
@@ -1295,13 +1309,14 @@ class PandaHub:
             else:
                 filter_dict = {**filter_dict, **filter}
 
+        projection = None
         if columns is not None:
-            for item in ["index", "net_id"]:
-                if item not in columns:
-                    columns.append(item)
+            projection = list(dict.fromkeys([*columns, "index", "net_id"]))
+        elif exclude_columns:
+            projection = {column: 0 for column in exclude_columns if column not in ("index", "net_id")} or None
         data = (
             self.get_project_collection(element_type, from_element_name=True)
-            .find(filter_dict, projection=columns)
+            .find(filter_dict, projection=projection)
             .to_list()
         )
         if len(data) == 0:

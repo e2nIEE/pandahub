@@ -201,3 +201,35 @@ if __name__ == "__main__":
     #     ph.get_net_value_from_db(name, element, index, parameter)
     # net = ph.get_net_from_db(name)
     # assert index not in net[element].index
+
+
+def test_add_element_from_collection_columns(ph):
+    ph.set_active_project("pytest")
+    name = "projection_network"
+    if not ph.network_with_name_exists(name):
+        net = pp.create_empty_network()
+        pp.create_buses(net, 2, vn_kv=0.4, name=["a", "b"])
+        net.bus["big"] = [{"values": [1, 2]}, {"values": [3]}]
+        ph.write_network_to_db(net, name)
+    db = ph._get_project_database()
+    net_id = ph._get_net_id_from_name(name, db)
+
+    def load(**kwargs):
+        net = pp.create_empty_network()
+        ph._add_element_from_collection(net, db, "bus", net_id, **kwargs)
+        return net.bus
+
+    columns = ["name"]
+    bus = load(columns=columns)
+    assert sorted(bus.columns) == ["name"]
+    assert bus.index.tolist() == [0, 1]
+    # the caller's list stays unchanged
+    assert columns == ["name"]
+
+    bus = load(exclude_columns=["big", "index"])
+    assert "big" not in bus.columns
+    assert {"name", "vn_kv"} <= set(bus.columns)
+    assert bus.index.tolist() == [0, 1]
+
+    with pytest.raises(ValueError, match="can't be combined"):
+        load(columns=["name"], exclude_columns=["big"])

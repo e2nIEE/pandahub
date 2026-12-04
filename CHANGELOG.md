@@ -1,5 +1,24 @@
 # Change Log
 
+## 0.5.20
+🛠 Improvements
+* add `exclude_columns` to `_add_element_from_collection`, to load all stored properties except the given ones
+* `_add_element_from_collection` no longer mutates a passed in `columns` argument (previously, it added`"index` and `net_id`)
+
+🏗 Chore
+* ruff format, fix linter errors in https://github.com/e2nIEE/pandahub/pull/152
+
+## 0.5.19
+🛠 Improvements
+* add column projection (`columns`) to `_add_element_from_collection` in https://github.com/e2nIEE/pandahub/pull/151
+
+🏗 Chore
+* raise the minimal python version to 3.10, test the latest python version in the github build action, update uv lock in https://github.com/e2nIEE/pandahub/pull/150
+
+## 0.5.18
+🐛 Bug Fixes
+* set not_in_var to the correct default value on variant change in https://github.com/e2nIEE/pandahub/pull/147
+
 ## 0.5.17
 🐛 Bug Fixes
 * Fix writing empty list to metadata collection in https://github.com/e2nIEE/pandahub/pull/146
