@@ -7,6 +7,7 @@ import pytest
 from pandapipes.toolbox import nets_equal
 
 from pandahub import PandaHubError
+from pandahub.lib.PandaHub import _shares_index_with
 
 
 def test_additional_res_tables(ph):
@@ -255,3 +256,26 @@ def test_get_network_passes_dtypes_to_every_table(ph, monkeypatch):
     assert len(net.bus) == 4
     assert received
     assert all(dtypes is not None and "bus" in dtypes for dtypes in received)
+
+
+@pytest.mark.parametrize(
+    ("table_name", "element", "expected"),
+    [
+        ("res_bus", "bus", True),
+        ("res_bus_3ph", "bus", True),
+        ("res_line_est", "line", True),
+        ("res_trafo3w_sc", "trafo3w", True),
+        ("pipe_geodata", "pipe", True),
+        # other elements with their own index that only share the name prefix
+        ("res_trafo3w", "trafo", False),
+        ("res_trafo3w_sc", "trafo", False),
+        ("bus_dc", "bus", False),
+        ("res_bus_dc", "bus", False),
+        ("line_dc", "line", False),
+        # the collection name still carries the net_ prefix
+        ("net_res_bus", "bus", False),
+    ],
+)
+def test_shares_index_with(table_name, element, expected):
+    """Only result and geodata tables of exactly this element share its index."""
+    assert _shares_index_with(table_name, element) is expected

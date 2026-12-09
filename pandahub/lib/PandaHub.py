@@ -1053,7 +1053,7 @@ class PandaHub:
                 continue
             # for tables that share an index with an element (e.g. load->res_load) load only relevant entries
             for element in filtered_elements:
-                if table_name.startswith((element + "_", "net_res_" + element)):
+                if _shares_index_with(table_name, element):
                     element_filter = {"index": {"$in": net[element].index.tolist()}}
                     break
             else:
@@ -3222,6 +3222,34 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+RESULT_TABLE_SUFFIXES = ("", "_3ph", "_est", "_sc")
+
+
+def _shares_index_with(table_name: str, element: str) -> bool:
+    """Return whether a table is indexed like an element table, e.g. ``res_line`` or ``res_bus_3ph``.
+
+    Only exact names match: a prefix test would also match tables of other elements
+    with their own index, e.g. ``res_trafo3w`` for ``trafo`` or ``bus_dc`` /
+    ``res_bus_dc`` for ``bus``.
+
+    Parameters
+    ----------
+    table_name : str
+        Name of the table, without the ``net_`` collection prefix.
+    element : str
+        Name of the element table, e.g. ``"line"``.
+
+    Returns
+    -------
+    bool
+        True for ``res_<element>`` with one of the ``RESULT_TABLE_SUFFIXES`` and for
+        ``<element>_geodata``.
+    """
+    return table_name == f"{element}_geodata" or any(
+        table_name == f"res_{element}{suffix}" for suffix in RESULT_TABLE_SUFFIXES
+    )
 
 
 def get_nodes_from_element(ntw, element: str, nd_cols) -> list:
