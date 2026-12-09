@@ -233,3 +233,25 @@ def test_add_element_from_collection_columns(ph):
 
     with pytest.raises(ValueError, match="can't be combined"):
         load(columns=["name"], exclude_columns=["big"])
+
+
+def test_get_network_passes_dtypes_to_every_table(ph, monkeypatch):
+    """get_network reads the metadata once and hands its dtypes to every table load."""
+    ph.set_active_project("pytest")
+    name = "dtypes_network"
+    if not ph.network_with_name_exists(name):
+        ph.write_network_to_db(nw_pp.simple_four_bus_system(), name)
+
+    received = []
+    original = ph._add_element_from_collection
+
+    def spy(*args, **kwargs):
+        received.append(kwargs.get("dtypes"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ph, "_add_element_from_collection", spy)
+    net = ph.get_network_by_name(name)
+
+    assert len(net.bus) == 4
+    assert received
+    assert all(dtypes is not None and "bus" in dtypes for dtypes in received)

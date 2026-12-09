@@ -872,6 +872,8 @@ class PandaHub:
                 only_tables=only_tables,
                 geo_mode=geo_mode,
                 variant=variant,
+                # read once above; otherwise every table re-reads the metadata
+                dtypes=meta.get("dtypes"),
             )
         # add data that is not stored in dataframes
         self.deserialize_and_update_data(net, meta)
