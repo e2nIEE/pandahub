@@ -7,7 +7,7 @@ import pytest
 from pandapipes.toolbox import nets_equal
 
 from pandahub import PandaHubError
-from pandahub.lib.PandaHub import _shares_index_with
+from pandahub.lib.PandaHub import _merge_queries, _shares_index_with, merge_into_net
 
 
 def test_additional_res_tables(ph):
@@ -279,3 +279,60 @@ def test_get_network_passes_dtypes_to_every_table(ph, monkeypatch):
 def test_shares_index_with(table_name, element, expected):
     """Only result and geodata tables of exactly this element share its index."""
     assert _shares_index_with(table_name, element) is expected
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"columns": ["name"]},
+        {"exclude_columns": ["big"]},
+        {"filter": {"name": "b"}},
+    ],
+)
+def test_load_table_matches_add_element_from_collection(ph, kwargs):
+    """The old loader is a wrapper around load_table and returns the same table."""
+    ph.set_active_project("pytest")
+    name = "projection_network"
+    if not ph.network_with_name_exists(name):
+        net = pp.create_empty_network()
+        pp.create_buses(net, 2, vn_kv=0.4, name=["a", "b"])
+        net.bus["big"] = [{"values": [1, 2]}, {"values": [3]}]
+        ph.write_network_to_db(net, name)
+    db = ph._get_project_database()
+    net_id = ph._get_net_id_from_name(name, db)
+
+    net = pp.create_empty_network()
+    ph._add_element_from_collection(net, db, "bus", net_id, **kwargs)
+
+    projection = None
+    if "columns" in kwargs:
+        projection = kwargs["columns"]
+    elif "exclude_columns" in kwargs:
+        projection = dict.fromkeys(kwargs["exclude_columns"], 0)
+    df = ph.load_table(net_id, "bus", filter=kwargs.get("filter"), projection=projection, geo_mode="string")
+
+    pd.testing.assert_frame_equal(df, net.bus, check_dtype=False)
+    assert ph.load_table(net_id, "bus", filter={"name": "missing"}) is None
+
+
+def test_merge_queries_keeps_both_or_conditions_and_inputs():
+    base = {"net_id": 1, "$or": [{"variant": None}]}
+    extra = {"$or": [{"index": 1}, {"index": 2}], "name": "a"}
+    merged = _merge_queries(base, extra)
+    assert merged == {
+        "net_id": 1,
+        "name": "a",
+        "$and": [{"$or": [{"variant": None}]}, {"$or": [{"index": 1}, {"index": 2}]}],
+    }
+    assert "$or" in base
+    assert "$or" in extra
+    assert _merge_queries(base, None) == base
+    assert _merge_queries({"net_id": 1}, {"name": "a"}) == {"net_id": 1, "name": "a"}
+
+
+def test_merge_into_net_keeps_existing_rows():
+    net = pp.create_empty_network()
+    merge_into_net(net, "bus", pd.DataFrame({"name": ["a", "b"]}, index=[0, 1]))
+    merge_into_net(net, "bus", pd.DataFrame({"name": ["changed", "c"]}, index=[1, 2]))
+    assert net.bus["name"].to_dict() == {0: "a", 1: "b", 2: "c"}

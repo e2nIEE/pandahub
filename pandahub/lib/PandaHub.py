@@ -1296,40 +1296,83 @@ class PandaHub:
             return
         if not include_results and element_type.startswith("res_"):
             return
-        filter_dict = {"net_id": net_id, **self.get_variant_filter(variant)}
-        if filter is not None:
-            if "$or" in filter_dict and "$or" in filter:
-                # if 'or' is in both filters create 'and' with
-                # both to avoid override during filter merge
-                filter_and = {
-                    "$and": [
-                        {"$or": filter_dict.pop("$or")},
-                        {"$or": filter.pop("$or")},
-                    ]
-                }
-                filter_dict = {**filter_dict, **filter, **filter_and}
-            else:
-                filter_dict = {**filter_dict, **filter}
-
         projection = None
         if columns is not None:
-            projection = list(dict.fromkeys([*columns, "index", "net_id"]))
+            projection = list(columns)
         elif exclude_columns:
-            projection = {column: 0 for column in exclude_columns if column not in ("index", "net_id")} or None
-        data = (
-            self.get_project_collection(element_type, from_element_name=True)
-            .find(filter_dict, projection=projection)
-            .to_list()
-        )
-        if len(data) == 0:
-            return
+            projection = dict.fromkeys(exclude_columns, 0)
         if dtypes is None:
             dtypes = db["_networks"].find_one({"_id": net_id}, projection={"dtypes"})["dtypes"]
+        df = self.load_table(
+            net_id,
+            element_type,
+            filter=filter,
+            projection=projection,
+            dtypes=dtypes,
+            variant=variant,
+            geo_mode=geo_mode,
+        )
+        if df is not None:
+            merge_into_net(net, element_type, df)
+
+    def load_table(
+        self,
+        net_id: int | str,
+        table: str,
+        *,
+        filter: dict | None = None,  # noqa: A002
+        projection: list[str] | dict[str, int] | None = None,
+        dtypes: dict | None = None,
+        variant: int | None = None,
+        geo_mode: str = "dict",
+    ) -> pd.DataFrame | None:
+        """Load one element table of a network.
+
+        Only loads: whether a table should be loaded at all is up to the caller (see
+        ``LoadSpec.loads_table``).
+
+        Parameters
+        ----------
+        net_id : int | str
+            Network id.
+        table : str
+            Element name of the table, e.g. ``"line"``.
+        filter : dict | None, optional
+            Additional MongoDB query, combined with the network and variant filter.
+        projection : list[str] | dict[str, int] | None, optional
+            Columns to load (list) or to leave out (``{column: 0}``), e.g. from
+            ``resolve_projection``; all columns if None. ``index`` and ``net_id``
+            are always loaded. Columns post-processed together
+            (``q_max_characteristic`` / ``q_min_characteristic``) must be loaded
+            together.
+        dtypes : dict | None, optional
+            ``dtypes`` of the network metadata (all tables). Pass it when loading
+            several tables; if None, it is read from the metadata once data was found.
+        variant : int | None, optional
+            Variant to load.
+        geo_mode : str, optional
+            Format of the geo columns: "dict", "string" or "shapely", by default "dict".
+
+        Returns
+        -------
+        pd.DataFrame | None
+            The table indexed by ``index``, without ``_id`` and ``net_id``, or None if
+            no rows match.
+        """
+        query = _merge_queries({"net_id": net_id, **self.get_variant_filter(variant)}, filter)
+        if isinstance(projection, list):
+            projection = list(dict.fromkeys([*projection, "index", "net_id"]))
+        elif projection:
+            projection = {column: 0 for column in projection if column not in ("index", "net_id")} or None
+        data = self.get_project_collection(table, from_element_name=True).find(query, projection=projection).to_list()
+        if len(data) == 0:
+            return None
+        if dtypes is None:
+            db = self._get_project_database()
+            dtypes = db["_networks"].find_one({"_id": net_id}, projection={"dtypes"})["dtypes"]
         df = pd.DataFrame.from_records(data, index="index")
-        if element_type in dtypes:
-            dtypes_found_columns = {
-                column: dtype for column, dtype in dtypes[element_type].items() if column in df.columns
-            }
+        if table in dtypes:
+            dtypes_found_columns = {column: dtype for column, dtype in dtypes[table].items() if column in df.columns}
             df = df.astype(dtypes_found_columns, errors="ignore")
         df.index.name = None
         df = df.drop(columns=["_id", "net_id"])
@@ -1340,12 +1383,7 @@ class PandaHub:
         if "q_max_characteristic" in df.columns:
             df["q_max_characteristic"] = df["q_max_characteristic"].apply(json_to_object)
             df["q_min_characteristic"] = df["q_min_characteristic"].apply(json_to_object)
-        if element_type not in net or net[element_type].empty:
-            net[element_type] = df
-        else:
-            new_rows = set(df.index) - set(net[element_type].index)
-            if new_rows:
-                net[element_type] = pd.concat([net[element_type], df.loc[list(new_rows)]])
+        return df
 
     # -------------------------
     # Net element handling
@@ -3222,6 +3260,52 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+def _merge_queries(base: dict, extra: dict | None) -> dict:
+    """Combine two MongoDB queries without modifying them.
+
+    Parameters
+    ----------
+    base : dict
+        Query, e.g. the network and variant filter.
+    extra : dict | None
+        Additional query; its keys override those of ``base``.
+
+    Returns
+    -------
+    dict
+        Combined query. If both contain ``$or``, both conditions are kept in an
+        ``$and`` instead of one overriding the other.
+    """
+    if extra is None:
+        return dict(base)
+    if "$or" in base and "$or" in extra:
+        base = dict(base)
+        extra = dict(extra)
+        both = {"$and": [{"$or": base.pop("$or")}, {"$or": extra.pop("$or")}]}
+        return {**base, **extra, **both}
+    return {**base, **extra}
+
+
+def merge_into_net(net: PandaNet, table: str, df: pd.DataFrame) -> None:
+    """Add a loaded table to a network, keeping rows that are already there.
+
+    Parameters
+    ----------
+    net : PandaNet
+        Network the table is added to.
+    table : str
+        Element name of the table.
+    df : pd.DataFrame
+        Loaded rows, e.g. from ``PandaHub.load_table``.
+    """
+    if table not in net or net[table].empty:
+        net[table] = df
+        return
+    new_rows = set(df.index) - set(net[table].index)
+    if new_rows:
+        net[table] = pd.concat([net[table], df.loc[list(new_rows)]])
 
 
 RESULT_TABLE_SUFFIXES = ("", "_3ph", "_est", "_sc")
