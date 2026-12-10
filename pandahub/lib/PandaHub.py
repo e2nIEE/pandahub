@@ -1258,16 +1258,6 @@ class PandaHub:
         db = self._get_project_database()
         return self._network_with_name_exists(name, db)
 
-    def load_networks_meta(self, networks: list, load_area: bool = False) -> list:
-        """Return metadata for the specified list of network names."""
-        self.check_permission("read")
-        db = self._get_project_database()
-        fi = {"name": {"$in": networks}}
-        proj = {"net": 0}
-        if not load_area:
-            proj["area_geojson"] = 0
-        return pd.DataFrame(db.find(fi, projection=proj)).to_list()
-
     def _get_net_id_from_name(self, name: str, db):
         metadata = db["_networks"].find({"name": name}).to_list()
         if len(metadata) > 1:
@@ -1277,9 +1267,6 @@ class PandaHub:
 
     def _network_with_name_exists(self, name: str, db) -> bool:
         return self._get_net_id_from_name(name, db) is not None
-
-    def _get_net_collections(self, db, with_areas: bool = True) -> list[str]:
-        return self.get_net_collections(db, with_areas)
 
     def get_net_collections(self, db=None, with_areas: bool = True) -> list[str]:
         """Return names of all network element collections in the project database."""
@@ -3238,11 +3225,11 @@ class PandaHub:
         warnings.warn(msg, DeprecationWarning, stacklevel=2)
         return self.get_network_by_name(*args, **kwargs)
 
-    def get_net_from_db_by_id(self, *args: Any, **kwargs: Any) -> None:
+    def get_net_from_db_by_id(self, *args: Any, **kwargs: Any) -> PandaNet:
         """Raise a DeprecationWarning; use get_network instead."""
         msg = "get_net_from_db_by_id() has been renamed - use get_network() as drop-in replacement. This function will be removed in future versions."
         warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        self.get_network(*args, **kwargs)
+        return self.get_network(*args, **kwargs)
 
     def get_subnet_from_db(self, *args: Any, **kwargs: Any) -> PandaNet | (tuple[PandaNet, list] | None):
         """Raise a DeprecationWarning; use get_subnet_by_name instead."""
