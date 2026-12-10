@@ -7,7 +7,7 @@ import logging
 import time
 import warnings
 from collections.abc import Callable, Iterable
-from functools import reduce
+from functools import reduce, wraps
 from inspect import _empty, signature
 from itertools import chain
 from operator import getitem
@@ -91,12 +91,15 @@ def validate_variant_type(variant: int | None) -> None:
 def re_arg(kwarg_map: dict[str, str]) -> Callable:
     """Return a decorator that renames deprecated keyword arguments to their new names."""
     def decorator(func: Callable) -> Callable:
+        @wraps(func)
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             new_kwargs = {}
             for k, v in kwargs.items():
                 if k in kwarg_map:
-                    print(
-                        f"DEPRECATION WARNING: keyword argument '{k}' is no longer valid. Use '{kwarg_map[k]}' instead."
+                    warnings.warn(
+                        f"{func.__name__}(): keyword argument '{k}' is deprecated, use '{kwarg_map[k]}' instead",
+                        DeprecationWarning,
+                        stacklevel=2,
                     )
                 new_kwargs[kwarg_map.get(k, k)] = v
             return func(*args, **new_kwargs)
