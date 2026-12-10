@@ -1011,14 +1011,7 @@ class PandaHub:
             additional_edge_filters = {}
 
         filtered_elements = set(additional_filters.keys()) | set(additional_edge_filters.keys())
-        if is_power:
-            net = pp.create_empty_network()
-            data_func = get_subnet_filter_data_power
-            args = [filtered_elements]
-        else:
-            net = pps.create_empty_network()
-            data_func = get_subnet_filter_data_pipe
-            args = [net, filtered_elements, meta]
+        net = pp.create_empty_network() if is_power else pps.create_empty_network()
         (
             node_name,
             branch_tables,
@@ -1026,7 +1019,7 @@ class PandaHub:
             special_filters,
             get_nodes_func,
             node_elements,
-        ) = data_func(*args)
+        ) = self._get_subnet_filter_data(filtered_elements, net, meta)
 
         if db[self._collection_name_of_element(node_name)].find_one() is None:
             net["empty"] = True
@@ -1117,6 +1110,55 @@ class PandaHub:
         if return_edge_branch_nodes:
             return net, branch_nodes_outside
         return net
+
+    def topology_tables(self, net_id: int | str) -> frozenset[str]:
+        """Return the tables ``get_subnet`` builds a subnet from.
+
+        Nodes, branches (incl. switches) and node elements of the network's sector.
+        Useful for a ``LoadSpec`` whose ``tables`` should contain the topology, e.g.
+        to load the same tables with ``get_network`` as with ``get_subnet``. Tables
+        a caller adds via ``additional_edge_filters`` are not included.
+
+        Parameters
+        ----------
+        net_id : int | str
+            Network id.
+
+        Returns
+        -------
+        frozenset[str]
+            Element names of the topology tables.
+        """
+        self.check_permission("read")
+        meta = self._get_network_metadata(self._get_project_database(), net_id)
+        is_power = meta.get("sector", "power") == "power"
+        net = pp.create_empty_network() if is_power else pps.create_empty_network()
+        node_name, branch_tables, _, _, _, node_elements = self._get_subnet_filter_data(set(), net, meta)
+        return frozenset({node_name, *branch_tables, *node_elements})
+
+    def _get_subnet_filter_data(self, filtered_elements: set, net: PandaNet, metadata: dict) -> tuple:
+        """Return the node / branch table configuration of a network's sector for ``get_subnet``.
+
+        Override to support other sectors or components.
+
+        Parameters
+        ----------
+        filtered_elements : set
+            Tables loaded with their own filter; the topology tables are added to it.
+        net : PandaNet
+            Empty network of the sector; pandapipes components are added to it.
+        metadata : dict
+            Network metadata.
+
+        Returns
+        -------
+        tuple
+            ``(node_name, branch_tables, branch_node_cols, special_filters,
+            get_nodes_func, node_elements)``.
+        """
+        if metadata.get("sector", "power") == "power":
+            return get_subnet_filter_data_power(filtered_elements)
+        return get_subnet_filter_data_pipe(net, filtered_elements, metadata)
 
     def _collection_name_of_element(self, element: str) -> str:
         """Get the project collection name for an element."""
@@ -1286,8 +1328,31 @@ class PandaHub:
         collection_filter = {"name": {"$regex": "^net_"}} if with_areas else {"name": {"$regex": "^net_.*(?<!area)$"}}
         return db.list_collection_names(filter=collection_filter)
 
-    def _get_network_metadata(self, db, net_id) -> dict | None:
-        return db["_networks"].find_one({"_id": net_id})
+    def _get_network_metadata(self, db: Database, net_id: int | str) -> dict:
+        """Return the metadata document of a network.
+
+        Parameters
+        ----------
+        db : Database
+            Project database.
+        net_id : int | str
+            Network id.
+
+        Returns
+        -------
+        dict
+            The network's document in ``_networks``.
+
+        Raises
+        ------
+        PandaHubError
+            If the project has no network with this id (status 404).
+        """
+        meta = db["_networks"].find_one({"_id": net_id})
+        if meta is None:
+            msg = f"Network {net_id!r} not found"
+            raise PandaHubError(msg, 404)
+        return meta
 
     def _add_element_from_collection(
         self,
@@ -1344,17 +1409,16 @@ class PandaHub:
             projection = list(columns)
         elif exclude_columns:
             projection = dict.fromkeys(exclude_columns, 0)
-        df = self.load_table(
-            net_id,
+        self.load_into_net(
+            net,
             element_type,
+            net_id,
             filter=filter,
             projection=projection,
             dtypes=dtypes,
             variant=variant,
             geo_mode=geo_mode,
         )
-        if df is not None:
-            merge_into_net(net, element_type, df)
 
     def load_table(
         self,
@@ -1425,6 +1489,54 @@ class PandaHub:
             df["q_max_characteristic"] = df["q_max_characteristic"].apply(json_to_object)
             df["q_min_characteristic"] = df["q_min_characteristic"].apply(json_to_object)
         return df
+
+    def load_into_net(
+        self,
+        net: PandaNet,
+        table: str,
+        net_id: int | str,
+        *,
+        filter: dict | None = None,  # noqa: A002
+        projection: list[str] | dict[str, int] | None = None,
+        dtypes: dict | None = None,
+        variant: int | None = None,
+        geo_mode: str = "dict",
+    ) -> None:
+        """Load one element table and add its rows to ``net``.
+
+        ``load_table`` followed by ``merge_into_net``: rows already in ``net`` are
+        kept. Override to post-process every table added to a network.
+
+        Parameters
+        ----------
+        net : PandaNet
+            Network the rows are added to.
+        table : str
+            Element name of the table, e.g. ``"line"``.
+        net_id : int | str
+            Network id.
+        filter : dict | None, optional
+            Additional MongoDB query, combined with the network and variant filter.
+        projection : list[str] | dict[str, int] | None, optional
+            Columns to load (list) or to leave out (``{column: 0}``); all if None.
+        dtypes : dict | None, optional
+            ``dtypes`` of the network metadata (all tables), see ``load_table``.
+        variant : int | None, optional
+            Variant to load.
+        geo_mode : str, optional
+            Format of the geo columns: "dict", "string" or "shapely", by default "dict".
+        """
+        df = self.load_table(
+            net_id,
+            table,
+            filter=filter,
+            projection=projection,
+            dtypes=dtypes,
+            variant=variant,
+            geo_mode=geo_mode,
+        )
+        if df is not None:
+            merge_into_net(net, table, df)
 
     # -------------------------
     # Net element handling

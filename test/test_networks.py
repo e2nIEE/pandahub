@@ -492,3 +492,65 @@ def test_by_name_positional_options_are_deprecated(ph, load_spec_net_id):  # noq
 
     with pytest.raises(TypeError, match="at most 6 options"):
         ph.get_subnet_by_name("load_spec_network", *range(7))
+
+
+def test_load_into_net_merges_rows(ph, load_spec_net_id):
+    net = pp.create_empty_network()
+    ph.load_into_net(net, "bus", load_spec_net_id, filter={"index": 0}, projection=["name"])
+    ph.load_into_net(net, "bus", load_spec_net_id, filter={"index": {"$in": [0, 1]}}, projection=["name", "vn_kv"])
+    assert list(net.bus.index) == [0, 1]
+    assert pd.isna(net.bus.at[0, "vn_kv"])  # the row loaded first is kept
+    assert net.bus.at[1, "vn_kv"] > 0
+    ph.load_into_net(net, "line", load_spec_net_id, filter={"index": -1})
+    assert net.line.empty
+
+
+def test_add_element_from_collection_loads_through_load_into_net(ph, load_spec_net_id, monkeypatch):
+    calls = []
+    original = ph.load_into_net
+
+    def recording(net, table, net_id, **kwargs):
+        calls.append((table, kwargs["projection"]))
+        original(net, table, net_id, **kwargs)
+
+    monkeypatch.setattr(ph, "load_into_net", recording)
+    net = pp.create_empty_network()
+    db = ph._get_project_database()
+    ph._add_element_from_collection(net, db, "bus", load_spec_net_id, columns=["name"])
+    assert calls == [("bus", ["name"])]
+    assert len(net.bus) == 4
+
+
+def test_topology_tables_power(ph, load_spec_net_id):
+    tables = ph.topology_tables(load_spec_net_id)
+    assert {"bus", "line", "trafo", "trafo3w", "switch", "load", "sgen", "ext_grid"} <= tables
+    assert not tables & {"res_bus", "std_types", "area"}
+
+
+def test_topology_tables_pipes(ph):
+    ph.set_active_project("pytest")
+    name = "topology_pipes"
+    if not ph.network_with_name_exists(name):
+        ph.write_network_to_db(nw_pps.gas_versatility(), name, sector="gas")
+    tables = ph.topology_tables(ph._get_net_id_from_name(name, ph._get_project_database()))
+    assert {"junction", "pipe", "valve", "sink", "source", "ext_grid"} <= tables
+    assert "bus" not in tables
+
+
+def test_topology_tables_and_get_subnet_use_the_overridable_filter_data(ph, load_spec_net_id, monkeypatch):
+    original = ph._get_subnet_filter_data
+
+    def without_sgen(filtered_elements, net, metadata):
+        data = original(filtered_elements, net, metadata)
+        return (*data[:5], [e for e in data[5] if e != "sgen"])
+
+    monkeypatch.setattr(ph, "_get_subnet_filter_data", without_sgen)
+    assert "sgen" not in ph.topology_tables(load_spec_net_id)
+    assert "load" in ph.topology_tables(load_spec_net_id)
+
+
+@pytest.mark.parametrize("load", ["get_network", "get_subnet", "topology_tables"])
+def test_missing_network_raises_not_found(ph, load_spec_net_id, load):  # noqa: ARG001
+    with pytest.raises(PandaHubError, match="Network 999999 not found") as error:
+        getattr(ph, load)(999999)
+    assert error.value.status_code == 404
