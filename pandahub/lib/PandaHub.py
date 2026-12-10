@@ -46,6 +46,7 @@ from pandahub.lib.database_toolbox import (
     serialize_object_data,
 )
 from pandahub.lib.datatypes import DATATYPES
+from pandahub.lib.load_spec import LoadSpec, resolve_projection
 from pandahub.lib.mongodb_indexes import MONGODB_INDEXES
 from pandahub.lib.settings import pandahub_settings as ph_settings
 
@@ -811,8 +812,10 @@ class PandaHub:
         geo_mode="string",
         variant=None,
         convert: bool = True,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet | None:
-        """Load a network by name from the active project database."""
+        """Load a network by name from the active project database; see ``get_network`` for ``load_spec``."""
         if project_id:
             self.set_active_project_by_id(project_id)
         self.check_permission("read")
@@ -821,7 +824,13 @@ class PandaHub:
         if net_id is None:
             return None
         return self.get_network(
-            net_id, include_results, only_tables, geo_mode=geo_mode, variant=variant, convert=convert
+            net_id,
+            include_results,
+            only_tables,
+            geo_mode=geo_mode,
+            variant=variant,
+            convert=convert,
+            **({"load_spec": load_spec} if load_spec is not None else {}),
         )
 
     def get_network(
@@ -832,9 +841,26 @@ class PandaHub:
         convert: bool = True,
         geo_mode: str = "string",
         variant=None,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet:
-        """Load a network by id from the active project database."""
+        """Load a network by id from the active project database.
+
+        Parameters
+        ----------
+        load_spec : LoadSpec | None, optional
+            Tables and columns to load. Replaces ``include_results`` and
+            ``only_tables``, which can't be combined with it. None loads what
+            ``include_results`` / ``only_tables`` select.
+
+        Raises
+        ------
+        ValueError
+            If ``load_spec`` is combined with ``include_results=False`` or
+            ``only_tables``.
+        """
         self.check_permission("read")
+        _check_load_spec_options(load_spec, include_results, only_tables)
         return self._get_net_from_db_by_id(
             net_id,
             include_results,
@@ -842,6 +868,8 @@ class PandaHub:
             convert=convert,
             geo_mode=geo_mode,
             variant=variant,
+            # only if given: subclasses may override this method without load_spec
+            **({"load_spec": load_spec} if load_spec is not None else {}),
         )
 
     def _get_net_from_db_by_id(
@@ -852,7 +880,12 @@ class PandaHub:
         convert: bool = True,
         geo_mode: str = "string",
         variant=None,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet:
+        _check_load_spec_options(load_spec, include_results, only_tables)
+        if load_spec is None:
+            load_spec = LoadSpec.from_options(include_results, only_tables)
         db = self._get_project_database()
         meta = self._get_network_metadata(db, net_id)
 
@@ -863,17 +896,26 @@ class PandaHub:
         collection_names = self.get_net_collections(db)
         for collection_name in collection_names:
             el = self._element_name_of_collection(collection_name)
+            if not load_spec.loads_table(el):
+                continue
+            projection = resolve_projection(load_spec, el)
+            # via the overridable loader; columns / exclude_columns only if set, so
+            # subclasses overriding it without them keep working
+            projection_args = {}
+            if isinstance(projection, list):
+                projection_args["columns"] = projection
+            elif projection:
+                projection_args["exclude_columns"] = list(projection)
             self._add_element_from_collection(
                 net,
                 db,
                 el,
                 net_id,
-                include_results=include_results,
-                only_tables=only_tables,
                 geo_mode=geo_mode,
                 variant=variant,
                 # read once above; otherwise every table re-reads the metadata
                 dtypes=meta.get("dtypes"),
+                **projection_args,
             )
         # add data that is not stored in dataframes
         self.deserialize_and_update_data(net, meta)
@@ -3260,6 +3302,28 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+def _check_load_spec_options(load_spec: LoadSpec | None, include_results: bool, only_tables: object) -> None:
+    """Raise if ``load_spec`` is combined with the options it replaces.
+
+    Parameters
+    ----------
+    load_spec : LoadSpec | None
+        Load spec, if given.
+    include_results : bool
+        ``include_results`` option; only its default (True) is allowed with a spec.
+    only_tables : object
+        ``only_tables`` option; must be None with a spec.
+
+    Raises
+    ------
+    ValueError
+        If a spec and ``include_results=False`` or ``only_tables`` are given.
+    """
+    if load_spec is not None and (not include_results or only_tables is not None):
+        msg = "pass either load_spec or include_results / only_tables, not both"
+        raise ValueError(msg)
 
 
 def _merge_queries(base: dict, extra: dict | None) -> dict:
