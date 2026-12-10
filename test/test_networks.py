@@ -451,3 +451,164 @@ def test_get_network_rejects_spec_with_old_options(ph, load_spec_net_id):
         ph.get_network(load_spec_net_id, only_tables=["bus"], load_spec=LoadSpec())
     with pytest.raises(ValueError, match="not both"):
         ph.get_network(load_spec_net_id, include_results=False, load_spec=LoadSpec())
+
+
+def test_get_network_by_name_forwards_options(ph, load_spec_net_id):
+    spec = LoadSpec(tables=frozenset({"bus"}))
+    by_name = ph.get_network_by_name("load_spec_network", load_spec=spec, geo_mode="dict")
+    by_id = ph.get_network(load_spec_net_id, load_spec=spec, geo_mode="dict")
+    pd.testing.assert_frame_equal(by_name.bus, by_id.bus)
+    assert by_name.line.empty
+
+
+def test_get_subnet_by_name_forwards_all_options(ph, load_spec_net_id):
+    # return_edge_branch_nodes wasn't a parameter of get_subnet_by_name before
+    subnet, outside = ph.get_subnet_by_name(
+        "load_spec_network", node_filter={"index": 0}, return_edge_branch_nodes=True
+    )
+    expected, expected_outside = ph.get_subnet(
+        load_spec_net_id, node_filter={"index": 0}, return_edge_branch_nodes=True
+    )
+    pd.testing.assert_frame_equal(subnet.bus, expected.bus)
+    assert outside == expected_outside
+
+
+def test_by_name_returns_none_for_unknown_name(ph, load_spec_net_id):  # noqa: ARG001
+    assert ph.get_network_by_name("no_such_network") is None
+    assert ph.get_subnet_by_name("no_such_network", node_filter={}) is None
+
+
+def test_by_name_positional_options_are_deprecated(ph, load_spec_net_id):  # noqa: ARG001
+    with pytest.warns(DeprecationWarning, match="positionally"):
+        net = ph.get_network_by_name("load_spec_network", False, ["bus"])  # noqa: FBT003 - tests the old positional call
+    assert len(net.bus) == 4
+    assert net.line.empty
+    assert net.res_bus.empty
+
+    with pytest.warns(DeprecationWarning, match="positionally"):
+        subnet = ph.get_subnet_by_name("load_spec_network", {"index": 0}, False)  # noqa: FBT003 - tests the old positional call
+    assert 0 in subnet.bus.index
+    assert subnet.res_bus.empty
+
+    with pytest.raises(TypeError, match="at most 6 options"):
+        ph.get_subnet_by_name("load_spec_network", *range(7))
+
+
+def test_load_into_net_merges_rows(ph, load_spec_net_id):
+    net = pp.create_empty_network()
+    ph.load_into_net(net, "bus", load_spec_net_id, filter={"index": 0}, projection=["name"])
+    ph.load_into_net(net, "bus", load_spec_net_id, filter={"index": {"$in": [0, 1]}}, projection=["name", "vn_kv"])
+    assert list(net.bus.index) == [0, 1]
+    assert pd.isna(net.bus.at[0, "vn_kv"])  # the row loaded first is kept
+    assert net.bus.at[1, "vn_kv"] > 0
+    ph.load_into_net(net, "line", load_spec_net_id, filter={"index": -1})
+    assert net.line.empty
+
+
+def test_add_element_from_collection_loads_through_load_into_net(ph, load_spec_net_id, monkeypatch):
+    calls = []
+    original = ph.load_into_net
+
+    def recording(net, table, net_id, **kwargs):
+        calls.append((table, kwargs["projection"]))
+        original(net, table, net_id, **kwargs)
+
+    monkeypatch.setattr(ph, "load_into_net", recording)
+    net = pp.create_empty_network()
+    db = ph._get_project_database()
+    ph._add_element_from_collection(net, db, "bus", load_spec_net_id, columns=["name"])
+    assert calls == [("bus", ["name"])]
+    assert len(net.bus) == 4
+
+
+def test_topology_tables_power(ph, load_spec_net_id):
+    tables = ph.topology_tables(load_spec_net_id)
+    assert {"bus", "line", "trafo", "trafo3w", "switch", "load", "sgen", "ext_grid"} <= tables
+    assert not tables & {"res_bus", "std_types", "area"}
+
+
+def test_topology_tables_pipes(ph):
+    ph.set_active_project("pytest")
+    name = "topology_pipes"
+    if not ph.network_with_name_exists(name):
+        ph.write_network_to_db(nw_pps.gas_versatility(), name, sector="gas")
+    tables = ph.topology_tables(ph._get_net_id_from_name(name, ph._get_project_database()))
+    assert {"junction", "pipe", "valve", "sink", "source", "ext_grid"} <= tables
+    assert "bus" not in tables
+
+
+def test_topology_tables_and_get_subnet_use_the_overridable_filter_data(ph, load_spec_net_id, monkeypatch):
+    original = ph._get_subnet_filter_data
+
+    def without_sgen(filtered_elements, net, metadata):
+        data = original(filtered_elements, net, metadata)
+        return (*data[:5], [e for e in data[5] if e != "sgen"])
+
+    monkeypatch.setattr(ph, "_get_subnet_filter_data", without_sgen)
+    assert "sgen" not in ph.topology_tables(load_spec_net_id)
+    assert "load" in ph.topology_tables(load_spec_net_id)
+
+
+@pytest.mark.parametrize("load", ["get_network", "get_subnet", "topology_tables"])
+def test_missing_network_raises_not_found(ph, load_spec_net_id, load):  # noqa: ARG001
+    with pytest.raises(PandaHubError, match="Network 999999 not found") as error:
+        getattr(ph, load)(999999)
+    assert error.value.status_code == 404
+
+
+@pytest.fixture
+def oberrhein_net_id(ph):
+    """Id of mv_oberrhein with results."""
+    ph.set_active_project("pytest")
+    name = "oberrhein_subnet_spec"
+    if not ph.network_with_name_exists(name):
+        net = nw_pp.mv_oberrhein()
+        pp.runpp(net)
+        ph.write_network_to_db(net, name)
+    return ph._get_net_id_from_name(name, ph._get_project_database())
+
+
+HV_NODES = {"vn_kv": 110}
+
+
+def test_get_subnet_load_spec_tables(ph, oberrhein_net_id):
+    """Nodes, branches and switches are always loaded; node elements follow the spec."""
+    spec = LoadSpec(tables=frozenset({"sgen", "res_bus"}))
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, load_spec=spec)
+    full = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES)
+
+    for table in ("bus", "trafo", "switch", "sgen", "res_bus"):
+        pd.testing.assert_frame_equal(subnet[table], full[table], obj=table)
+    assert not full.ext_grid.empty
+    assert subnet.ext_grid.empty
+    assert subnet.res_trafo.empty
+
+
+def test_get_subnet_load_spec_columns(ph, oberrhein_net_id):
+    """The spec's columns apply to every table, the columns get_subnet reads are kept."""
+    mv_nodes = {"vn_kv": 20}
+    spec = LoadSpec(default_columns=include("name"), columns={"res_bus": ALL})
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes, load_spec=spec)
+
+    for table in ("bus", "line", "trafo", "switch", "load", "res_bus"):
+        assert not subnet[table].empty, table
+    assert set(subnet.bus.columns) == {"name"}
+    assert set(subnet.line.columns) == {"name", "from_bus", "to_bus"}
+    assert set(subnet.trafo.columns) == {"name", "hv_bus", "lv_bus"}
+    assert set(subnet.switch.columns) == {"name", "bus", "element", "et"}
+    assert set(subnet.load.columns) == {"name", "bus"}
+    assert "vm_pu" in subnet.res_bus.columns
+    assert len(subnet.bus) == len(ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes).bus)
+
+
+def test_get_subnet_rejects_spec_with_old_options(ph, oberrhein_net_id):
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, include_results=False, load_spec=LoadSpec())
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, ignore_elements=["area"], load_spec=LoadSpec())
+
+
+def test_get_subnet_ignore_elements_keeps_node_elements(ph, oberrhein_net_id):
+    """As before, ignore_elements doesn't apply to node elements."""
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, ignore_elements=["ext_grid", "std_types"])
+    assert not subnet.ext_grid.empty

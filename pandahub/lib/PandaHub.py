@@ -6,8 +6,8 @@ import json
 import logging
 import time
 import warnings
-from collections.abc import Callable
-from functools import reduce
+from collections.abc import Callable, Iterable
+from functools import reduce, wraps
 from inspect import _empty, signature
 from itertools import chain
 from operator import getitem
@@ -91,12 +91,15 @@ def validate_variant_type(variant: int | None) -> None:
 def re_arg(kwarg_map: dict[str, str]) -> Callable:
     """Return a decorator that renames deprecated keyword arguments to their new names."""
     def decorator(func: Callable) -> Callable:
+        @wraps(func)
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             new_kwargs = {}
             for k, v in kwargs.items():
                 if k in kwarg_map:
-                    print(
-                        f"DEPRECATION WARNING: keyword argument '{k}' is no longer valid. Use '{kwarg_map[k]}' instead."
+                    warnings.warn(
+                        f"{func.__name__}(): keyword argument '{k}' is deprecated, use '{kwarg_map[k]}' instead",
+                        DeprecationWarning,
+                        stacklevel=2,
                     )
                 new_kwargs[kwarg_map.get(k, k)] = v
             return func(*args, **new_kwargs)
@@ -804,34 +807,41 @@ class PandaHub:
         return db["_networks"].find().to_list()
 
     def get_network_by_name(
-        self,
-        name: str,
-        include_results: bool = True,
-        only_tables=None,
-        project_id: ProjectID | None = None,
-        geo_mode="string",
-        variant=None,
-        convert: bool = True,
-        *,
-        load_spec: LoadSpec | None = None,
+        self, name: str, *args: object, project_id: ProjectID | None = None, **kwargs: object
     ) -> PandaNet | None:
-        """Load a network by name from the active project database; see ``get_network`` for ``load_spec``."""
+        """Load a network by name from the active project database.
+
+        Parameters
+        ----------
+        name : str
+            Name of the network. Raises a ``PandaHubError`` if several networks have it.
+        *args : object
+            Deprecated: the options in their old positional order (``include_results``,
+            ``only_tables``, ``project_id``, ``geo_mode``, ``variant``, ``convert``).
+            Pass them as keyword arguments.
+        project_id : ProjectID | None, optional
+            Project to activate first; the active project if None.
+        **kwargs : object
+            Passed on to ``get_network``.
+
+        Returns
+        -------
+        PandaNet | None
+            The network, or None if no network has the name.
+        """
+        kwargs |= _positional_options(
+            "get_network_by_name",
+            ("include_results", "only_tables", "project_id", "geo_mode", "variant", "convert"),
+            args,
+        )
+        project_id = kwargs.pop("project_id", project_id)
         if project_id:
             self.set_active_project_by_id(project_id)
         self.check_permission("read")
-        db = self._get_project_database()
-        net_id = self._get_net_id_from_name(name, db)
+        net_id = self._get_net_id_from_name(name, self._get_project_database())
         if net_id is None:
             return None
-        return self.get_network(
-            net_id,
-            include_results,
-            only_tables,
-            geo_mode=geo_mode,
-            variant=variant,
-            convert=convert,
-            **({"load_spec": load_spec} if load_spec is not None else {}),
-        )
+        return self.get_network(net_id, **kwargs)
 
     def get_network(
         self,
@@ -942,31 +952,35 @@ class PandaHub:
                     new_value = json.loads(value[11:], cls=io_pp.PPJSONDecoder, registry_class=registry)
                 net[key] = new_value
 
-    def get_subnet_by_name(
-        self,
-        name: str,
-        node_filter=None,
-        include_results: bool = True,
-        add_edge_branches=True,
-        geo_mode="string",
-        variant=None,
-        additional_filters: dict[str, Callable[[PandaNet], dict]] | None = None,
-    ) -> PandaNet | (tuple[PandaNet, list] | None):
-        """Load a subnetwork by name from the active project database."""
+    def get_subnet_by_name(self, name: str, *args: object, **kwargs: object) -> PandaNet | (tuple[PandaNet, list] | None):
+        """Load a subnetwork by name from the active project database.
+
+        Parameters
+        ----------
+        name : str
+            Name of the network. Raises a ``PandaHubError`` if several networks have it.
+        *args : object
+            Deprecated: the options in their old positional order (``node_filter``,
+            ``include_results``, ``add_edge_branches``, ``geo_mode``, ``variant``,
+            ``additional_filters``). Pass them as keyword arguments.
+        **kwargs : object
+            Passed on to ``get_subnet``.
+
+        Returns
+        -------
+        PandaNet | tuple[PandaNet, list] | None
+            The subnetwork (see ``get_subnet``), or None if no network has the name.
+        """
+        kwargs |= _positional_options(
+            "get_subnet_by_name",
+            ("node_filter", "include_results", "add_edge_branches", "geo_mode", "variant", "additional_filters"),
+            args,
+        )
         self.check_permission("read")
-        db = self._get_project_database()
-        net_id = self._get_net_id_from_name(name, db)
+        net_id = self._get_net_id_from_name(name, self._get_project_database())
         if net_id is None:
             return None
-        return self.get_subnet(
-            net_id,
-            node_filter=node_filter,
-            include_results=include_results,
-            add_edge_branches=add_edge_branches,
-            geo_mode=geo_mode,
-            variant=variant,
-            additional_filters=additional_filters,
-        )
+        return self.get_subnet(net_id, **kwargs)
 
     @re_arg({"bus_filter": "node_filter"})
     def get_subnet(
@@ -986,28 +1000,77 @@ class PandaHub:
         | None = None,
         *,
         return_edge_branch_nodes: bool = False,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet | (tuple[PandaNet, list]):
-        """Load a filtered subnetwork by id from the active project database."""
+        """Load a filtered subnetwork by id from the active project database.
+
+        Starting from the nodes selected by ``node_filter``, loads the branches
+        connected to them, the nodes on the other side of these branches, the
+        switches, the node elements and all other tables (rows of tables sharing an
+        index with a loaded element, e.g. ``res_bus``, only for the loaded elements).
+
+        Parameters
+        ----------
+        net_id : int | str
+            Network id.
+        node_filter : dict | None, optional
+            MongoDB query selecting the nodes of the subnet.
+        line_filter : dict | None, optional
+            MongoDB query selecting the lines, instead of the lines connected to the nodes.
+        include_results : bool, optional
+            Whether result tables are loaded. Legacy, see ``load_spec``.
+        add_edge_branches : bool | list, optional
+            Whether branches with only one node in the subnet are loaded (True: all
+            branch tables, list: these branch tables).
+        geo_mode : str, optional
+            Format of the geo columns: "string", "dict" or "shapely".
+        variant : int | None, optional
+            Variant to load.
+        ignore_elements : Iterable[str], optional
+            Tables not to load, besides the topology. Legacy, see ``load_spec``.
+        additional_filters : dict[str, Callable[[PandaNet], dict]] | None, optional
+            Tables loaded with a filter built from the net loaded so far.
+        additional_edge_filters : dict | None, optional
+            Additional branch tables: ``(node columns, add as edge branch, filter
+            function, node getter)`` per table.
+        return_edge_branch_nodes : bool, optional
+            Also return the nodes beyond the branches at the border of the subnet.
+        load_spec : LoadSpec | None, optional
+            Tables and columns to load. Replaces ``include_results`` and
+            ``ignore_elements``, which can't be combined with it.
+
+            - Tables: nodes, branches and switches are always loaded, they make up
+              the subnet. Node elements and all other tables follow the spec.
+            - Columns: the spec's selection applies to every table. The columns
+              ``get_subnet`` reads itself are always loaded: the node columns of the
+              branches and node elements and ``et`` of the switches.
+
+        Returns
+        -------
+        PandaNet | tuple[PandaNet, list]
+            The subnet, and the nodes beyond its border if ``return_edge_branch_nodes``.
+
+        Raises
+        ------
+        ValueError
+            If ``load_spec`` is combined with ``include_results=False`` or
+            ``ignore_elements``.
+        PandaHubError
+            If the project has no network with this id.
+        """
+        if load_spec is not None and (not include_results or ignore_elements):
+            msg = "pass either load_spec or include_results / ignore_elements to get_subnet, not both"
+            raise ValueError(msg)
         db = self._get_project_database()
         meta = self._get_network_metadata(db, net_id)
         dtypes = meta["dtypes"]
-        sector = meta["sector"]
-        is_power = sector == "power"
-
+        is_power = meta.get("sector", "power") == "power"
         if additional_filters is None:
             additional_filters = {}
         if additional_edge_filters is None:
             additional_edge_filters = {}
-
         filtered_elements = set(additional_filters.keys()) | set(additional_edge_filters.keys())
-        if is_power:
-            net = pp.create_empty_network()
-            data_func = get_subnet_filter_data_power
-            args = [filtered_elements]
-        else:
-            net = pps.create_empty_network()
-            data_func = get_subnet_filter_data_pipe
-            args = [net, filtered_elements, meta]
+        net = pp.create_empty_network() if is_power else pps.create_empty_network()
         (
             node_name,
             branch_tables,
@@ -1015,32 +1078,32 @@ class PandaHub:
             special_filters,
             get_nodes_func,
             node_elements,
-        ) = data_func(*args)
+        ) = self._get_subnet_filter_data(filtered_elements, net, meta)
+        if load_spec is None:
+            # ignore_elements never applied to the node elements
+            load_spec = LoadSpec(
+                results=include_results,
+                skip_tables=frozenset(ignore_elements) - set(node_elements),
+            )
 
         if db[self._collection_name_of_element(node_name)].find_one() is None:
             net["empty"] = True
 
-        add_args = {
-            "net": net,
-            "db": db,
-            "net_id": net_id,
-            "include_results": include_results,
-            "geo_mode": geo_mode,
-            "variant": variant,
-            "dtypes": dtypes,
-        }
+        load_args = {"dtypes": dtypes, "variant": variant, "geo_mode": geo_mode}
+
+        def load(table: str, filter: dict | None, required: Iterable[str] = ()) -> None:  # noqa: A002
+            projection = resolve_projection(load_spec, table, required)
+            self.load_into_net(net, table, net_id, filter=filter, projection=projection, **load_args)
 
         # Add buses with filter
         if node_filter is not None:
-            self._add_element_from_collection(element_type=node_name, filter=node_filter, **add_args)
+            load(node_name, node_filter)
         nodes = net[node_name].index.tolist()
-
         if isinstance(add_edge_branches, bool):
             add_edge_branches = branch_tables if add_edge_branches else []
         elif not isinstance(add_edge_branches, list):
             msg = "add_edge_branches must be a list or a boolean"
             raise ValueError(msg)
-
         for tbl, (node_cols, add_edge, filter_func, node_getter) in additional_edge_filters.items():
             branch_tables.append(tbl)
             branch_node_cols.append(tuple(node_cols))
@@ -1049,7 +1112,6 @@ class PandaHub:
             if filter_func is not None:
                 special_filters[tbl] = filter_func
             get_nodes_func[tbl] = node_getter if node_getter is not None else get_nodes_from_element
-
         branch_nodes = set()
         for branch_name, node_cols in zip(branch_tables, branch_node_cols, strict=False):
             if branch_name == "line" and line_filter is not None:
@@ -1060,38 +1122,32 @@ class PandaHub:
                 branch_filter = {operator: [{b: {"$in": nodes}} for b in node_cols]}
                 if branch_name in special_filters:
                     branch_filter = special_filters[branch_name](branch_filter)
-            self._add_element_from_collection(element_type=branch_name, filter=branch_filter, **add_args)
+            switch_columns = SWITCH_COLUMNS if branch_name in SWITCH_TABLES else ()
+            load(branch_name, branch_filter, (*node_cols, *switch_columns))
             get_nd_func = get_nodes_func[branch_name]
             branch_nodes.update(set(chain.from_iterable(get_nd_func(net, branch_name, node_cols))))
-
         branch_nodes_outside = []
         if branch_nodes:
             # Add buses on the other side of the branches
             branch_nodes_outside = list(map(int, branch_nodes - set(nodes)))
-            self._add_element_from_collection(
-                element_type=node_name, filter={"index": {"$in": branch_nodes_outside}}, **add_args
-            )
+            load(node_name, {"index": {"$in": branch_nodes_outside}})
             nodes = net[node_name].index.tolist()
-
         if is_power:
-            self._add_element_from_collection(element_type="switch", filter=filter_switch_for_element(net), **add_args)
-
+            load("switch", filter_switch_for_element(net), ("bus", "element", *SWITCH_COLUMNS))
         # add all node elements that are connected to buses within the network
         for element in node_elements:
-            self._add_element_from_collection(element_type=element, filter={node_name: {"$in": nodes}}, **add_args)
-
+            if load_spec.loads_table(element):
+                load(element, {node_name: {"$in": nodes}}, (node_name,))
         # Add elements for which the user has provided a filter function
         for element, filter_func in additional_filters.items():
-            if element in ignore_elements:
-                continue
-            self._add_element_from_collection(element_type=element, filter=filter_func(net), **add_args)
-
+            if load_spec.loads_table(element):
+                load(element, filter_func(net))
         # add all other collections
         collection_names = self.get_net_collections(db)
         for collection in collection_names:
             table_name = self._element_name_of_collection(collection)
             # skip all element tables that we have already added
-            if table_name in filtered_elements or table_name in ignore_elements:
+            if table_name in filtered_elements or not load_spec.loads_table(table_name):
                 continue
             # for tables that share an index with an element (e.g. load->res_load) load only relevant entries
             for element in filtered_elements:
@@ -1101,11 +1157,60 @@ class PandaHub:
             else:
                 # all other tables (e.g. std_types) are loaded without filter
                 element_filter = None
-            self._add_element_from_collection(element_type=table_name, filter=element_filter, **add_args)
+            load(table_name, element_filter)
         self.deserialize_and_update_data(net, meta)
         if return_edge_branch_nodes:
             return net, branch_nodes_outside
         return net
+
+    def topology_tables(self, net_id: int | str) -> frozenset[str]:
+        """Return the tables ``get_subnet`` builds a subnet from.
+
+        Nodes, branches (incl. switches) and node elements of the network's sector.
+        Useful for a ``LoadSpec`` whose ``tables`` should contain the topology, e.g.
+        to load the same tables with ``get_network`` as with ``get_subnet``. Tables
+        a caller adds via ``additional_edge_filters`` are not included.
+
+        Parameters
+        ----------
+        net_id : int | str
+            Network id.
+
+        Returns
+        -------
+        frozenset[str]
+            Element names of the topology tables.
+        """
+        self.check_permission("read")
+        meta = self._get_network_metadata(self._get_project_database(), net_id)
+        is_power = meta.get("sector", "power") == "power"
+        net = pp.create_empty_network() if is_power else pps.create_empty_network()
+        node_name, branch_tables, _, _, _, node_elements = self._get_subnet_filter_data(set(), net, meta)
+        return frozenset({node_name, *branch_tables, *node_elements})
+
+    def _get_subnet_filter_data(self, filtered_elements: set, net: PandaNet, metadata: dict) -> tuple:
+        """Return the node / branch table configuration of a network's sector for ``get_subnet``.
+
+        Override to support other sectors or components.
+
+        Parameters
+        ----------
+        filtered_elements : set
+            Tables loaded with their own filter; the topology tables are added to it.
+        net : PandaNet
+            Empty network of the sector; pandapipes components are added to it.
+        metadata : dict
+            Network metadata.
+
+        Returns
+        -------
+        tuple
+            ``(node_name, branch_tables, branch_node_cols, special_filters,
+            get_nodes_func, node_elements)``.
+        """
+        if metadata.get("sector", "power") == "power":
+            return get_subnet_filter_data_power(filtered_elements)
+        return get_subnet_filter_data_pipe(net, filtered_elements, metadata)
 
     def _collection_name_of_element(self, element: str) -> str:
         """Get the project collection name for an element."""
@@ -1258,16 +1363,6 @@ class PandaHub:
         db = self._get_project_database()
         return self._network_with_name_exists(name, db)
 
-    def load_networks_meta(self, networks: list, load_area: bool = False) -> list:
-        """Return metadata for the specified list of network names."""
-        self.check_permission("read")
-        db = self._get_project_database()
-        fi = {"name": {"$in": networks}}
-        proj = {"net": 0}
-        if not load_area:
-            proj["area_geojson"] = 0
-        return pd.DataFrame(db.find(fi, projection=proj)).to_list()
-
     def _get_net_id_from_name(self, name: str, db):
         metadata = db["_networks"].find({"name": name}).to_list()
         if len(metadata) > 1:
@@ -1278,9 +1373,6 @@ class PandaHub:
     def _network_with_name_exists(self, name: str, db) -> bool:
         return self._get_net_id_from_name(name, db) is not None
 
-    def _get_net_collections(self, db, with_areas: bool = True) -> list[str]:
-        return self.get_net_collections(db, with_areas)
-
     def get_net_collections(self, db=None, with_areas: bool = True) -> list[str]:
         """Return names of all network element collections in the project database."""
         if db is None:
@@ -1288,8 +1380,31 @@ class PandaHub:
         collection_filter = {"name": {"$regex": "^net_"}} if with_areas else {"name": {"$regex": "^net_.*(?<!area)$"}}
         return db.list_collection_names(filter=collection_filter)
 
-    def _get_network_metadata(self, db, net_id) -> dict | None:
-        return db["_networks"].find_one({"_id": net_id})
+    def _get_network_metadata(self, db: Database, net_id: int | str) -> dict:
+        """Return the metadata document of a network.
+
+        Parameters
+        ----------
+        db : Database
+            Project database.
+        net_id : int | str
+            Network id.
+
+        Returns
+        -------
+        dict
+            The network's document in ``_networks``.
+
+        Raises
+        ------
+        PandaHubError
+            If the project has no network with this id (status 404).
+        """
+        meta = db["_networks"].find_one({"_id": net_id})
+        if meta is None:
+            msg = f"Network {net_id!r} not found"
+            raise PandaHubError(msg, 404)
+        return meta
 
     def _add_element_from_collection(
         self,
@@ -1346,17 +1461,16 @@ class PandaHub:
             projection = list(columns)
         elif exclude_columns:
             projection = dict.fromkeys(exclude_columns, 0)
-        df = self.load_table(
-            net_id,
+        self.load_into_net(
+            net,
             element_type,
+            net_id,
             filter=filter,
             projection=projection,
             dtypes=dtypes,
             variant=variant,
             geo_mode=geo_mode,
         )
-        if df is not None:
-            merge_into_net(net, element_type, df)
 
     def load_table(
         self,
@@ -1427,6 +1541,54 @@ class PandaHub:
             df["q_max_characteristic"] = df["q_max_characteristic"].apply(json_to_object)
             df["q_min_characteristic"] = df["q_min_characteristic"].apply(json_to_object)
         return df
+
+    def load_into_net(
+        self,
+        net: PandaNet,
+        table: str,
+        net_id: int | str,
+        *,
+        filter: dict | None = None,  # noqa: A002
+        projection: list[str] | dict[str, int] | None = None,
+        dtypes: dict | None = None,
+        variant: int | None = None,
+        geo_mode: str = "dict",
+    ) -> None:
+        """Load one element table and add its rows to ``net``.
+
+        ``load_table`` followed by ``merge_into_net``: rows already in ``net`` are
+        kept. Override to post-process every table added to a network.
+
+        Parameters
+        ----------
+        net : PandaNet
+            Network the rows are added to.
+        table : str
+            Element name of the table, e.g. ``"line"``.
+        net_id : int | str
+            Network id.
+        filter : dict | None, optional
+            Additional MongoDB query, combined with the network and variant filter.
+        projection : list[str] | dict[str, int] | None, optional
+            Columns to load (list) or to leave out (``{column: 0}``); all if None.
+        dtypes : dict | None, optional
+            ``dtypes`` of the network metadata (all tables), see ``load_table``.
+        variant : int | None, optional
+            Variant to load.
+        geo_mode : str, optional
+            Format of the geo columns: "dict", "string" or "shapely", by default "dict".
+        """
+        df = self.load_table(
+            net_id,
+            table,
+            filter=filter,
+            projection=projection,
+            dtypes=dtypes,
+            variant=variant,
+            geo_mode=geo_mode,
+        )
+        if df is not None:
+            merge_into_net(net, table, df)
 
     # -------------------------
     # Net element handling
@@ -3238,11 +3400,11 @@ class PandaHub:
         warnings.warn(msg, DeprecationWarning, stacklevel=2)
         return self.get_network_by_name(*args, **kwargs)
 
-    def get_net_from_db_by_id(self, *args: Any, **kwargs: Any) -> None:
+    def get_net_from_db_by_id(self, *args: Any, **kwargs: Any) -> PandaNet:
         """Raise a DeprecationWarning; use get_network instead."""
         msg = "get_net_from_db_by_id() has been renamed - use get_network() as drop-in replacement. This function will be removed in future versions."
         warnings.warn(msg, DeprecationWarning, stacklevel=2)
-        self.get_network(*args, **kwargs)
+        return self.get_network(*args, **kwargs)
 
     def get_subnet_from_db(self, *args: Any, **kwargs: Any) -> PandaNet | (tuple[PandaNet, list] | None):
         """Raise a DeprecationWarning; use get_subnet_by_name instead."""
@@ -3303,6 +3465,41 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+def _positional_options(function: str, names: tuple[str, ...], args: tuple) -> dict:
+    """Map options passed positionally after the network name to keyword arguments.
+
+    Parameters
+    ----------
+    function : str
+        Name of the calling function, for the warning.
+    names : tuple[str, ...]
+        Option names in the old positional order.
+    args : tuple
+        Options passed positionally.
+
+    Returns
+    -------
+    dict
+        The options by name; empty if none were passed positionally.
+
+    Raises
+    ------
+    TypeError
+        If more options were passed than the old signature had.
+    """
+    if not args:
+        return {}
+    if len(args) > len(names):
+        msg = f"{function}() takes at most {len(names)} options after the name, {len(args)} were given"
+        raise TypeError(msg)
+    warnings.warn(
+        f"{function}(): passing options positionally is deprecated, pass them as keyword arguments",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return dict(zip(names, args, strict=False))
 
 
 def _check_load_spec_options(load_spec: LoadSpec | None, include_results: bool, only_tables: object) -> None:
@@ -3372,6 +3569,10 @@ def merge_into_net(net: PandaNet, table: str, df: pd.DataFrame) -> None:
     if new_rows:
         net[table] = pd.concat([net[table], df.loc[list(new_rows)]])
 
+
+# switch tables and the columns get_subnet reads from them besides the node columns
+SWITCH_TABLES = ("switch", "valve")
+SWITCH_COLUMNS = ("et",)
 
 RESULT_TABLE_SUFFIXES = ("", "_3ph", "_est", "_sc")
 
