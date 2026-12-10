@@ -1294,7 +1294,7 @@ class PandaHub:
     def _add_element_from_collection(
         self,
         net,
-        db,
+        db,  # noqa: ARG002 - kept for callers passing it; load_table uses the active project database
         element_type: str,
         net_id,
         filter=None,  # noqa: A002
@@ -1311,6 +1311,9 @@ class PandaHub:
 
         Parameters
         ----------
+        db : Database
+            Unused, kept for compatibility: the table and the metadata are read from
+            the active project database.
         columns : list[str] or None, optional
             If given, restricts the mongodb query to these properties, so
             columns not listed here are never fetched or added to the
@@ -1343,8 +1346,6 @@ class PandaHub:
             projection = list(columns)
         elif exclude_columns:
             projection = dict.fromkeys(exclude_columns, 0)
-        if dtypes is None:
-            dtypes = db["_networks"].find_one({"_id": net_id}, projection={"dtypes"})["dtypes"]
         df = self.load_table(
             net_id,
             element_type,

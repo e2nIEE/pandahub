@@ -316,6 +316,16 @@ def test_load_table_matches_add_element_from_collection(ph, kwargs):
     assert ph.load_table(net_id, "bus", filter={"name": "missing"}) is None
 
 
+def test_add_element_from_collection_reads_no_metadata_without_rows(ph):
+    """Without dtypes, the metadata is only read once rows were found."""
+    ph.set_active_project("pytest")
+    db = ph._get_project_database()
+    net = pp.create_empty_network()
+    # no _networks document exists for this id
+    ph._add_element_from_collection(net, db, "bus", 987654)
+    assert net.bus.empty
+
+
 def test_merge_queries_keeps_both_or_conditions_and_inputs():
     base = {"net_id": 1, "$or": [{"variant": None}]}
     extra = {"$or": [{"index": 1}, {"index": 2}], "name": "a"}
