@@ -451,3 +451,44 @@ def test_get_network_rejects_spec_with_old_options(ph, load_spec_net_id):
         ph.get_network(load_spec_net_id, only_tables=["bus"], load_spec=LoadSpec())
     with pytest.raises(ValueError, match="not both"):
         ph.get_network(load_spec_net_id, include_results=False, load_spec=LoadSpec())
+
+
+def test_get_network_by_name_forwards_options(ph, load_spec_net_id):
+    spec = LoadSpec(tables=frozenset({"bus"}))
+    by_name = ph.get_network_by_name("load_spec_network", load_spec=spec, geo_mode="dict")
+    by_id = ph.get_network(load_spec_net_id, load_spec=spec, geo_mode="dict")
+    pd.testing.assert_frame_equal(by_name.bus, by_id.bus)
+    assert by_name.line.empty
+
+
+def test_get_subnet_by_name_forwards_all_options(ph, load_spec_net_id):
+    # return_edge_branch_nodes wasn't a parameter of get_subnet_by_name before
+    subnet, outside = ph.get_subnet_by_name(
+        "load_spec_network", node_filter={"index": 0}, return_edge_branch_nodes=True
+    )
+    expected, expected_outside = ph.get_subnet(
+        load_spec_net_id, node_filter={"index": 0}, return_edge_branch_nodes=True
+    )
+    pd.testing.assert_frame_equal(subnet.bus, expected.bus)
+    assert outside == expected_outside
+
+
+def test_by_name_returns_none_for_unknown_name(ph, load_spec_net_id):  # noqa: ARG001
+    assert ph.get_network_by_name("no_such_network") is None
+    assert ph.get_subnet_by_name("no_such_network", node_filter={}) is None
+
+
+def test_by_name_positional_options_are_deprecated(ph, load_spec_net_id):  # noqa: ARG001
+    with pytest.warns(DeprecationWarning, match="positionally"):
+        net = ph.get_network_by_name("load_spec_network", False, ["bus"])  # noqa: FBT003 - tests the old positional call
+    assert len(net.bus) == 4
+    assert net.line.empty
+    assert net.res_bus.empty
+
+    with pytest.warns(DeprecationWarning, match="positionally"):
+        subnet = ph.get_subnet_by_name("load_spec_network", {"index": 0}, False)  # noqa: FBT003 - tests the old positional call
+    assert 0 in subnet.bus.index
+    assert subnet.res_bus.empty
+
+    with pytest.raises(TypeError, match="at most 6 options"):
+        ph.get_subnet_by_name("load_spec_network", *range(7))

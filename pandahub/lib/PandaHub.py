@@ -804,34 +804,41 @@ class PandaHub:
         return db["_networks"].find().to_list()
 
     def get_network_by_name(
-        self,
-        name: str,
-        include_results: bool = True,
-        only_tables=None,
-        project_id: ProjectID | None = None,
-        geo_mode="string",
-        variant=None,
-        convert: bool = True,
-        *,
-        load_spec: LoadSpec | None = None,
+        self, name: str, *args: object, project_id: ProjectID | None = None, **kwargs: object
     ) -> PandaNet | None:
-        """Load a network by name from the active project database; see ``get_network`` for ``load_spec``."""
+        """Load a network by name from the active project database.
+
+        Parameters
+        ----------
+        name : str
+            Name of the network. Raises a ``PandaHubError`` if several networks have it.
+        *args : object
+            Deprecated: the options in their old positional order (``include_results``,
+            ``only_tables``, ``project_id``, ``geo_mode``, ``variant``, ``convert``).
+            Pass them as keyword arguments.
+        project_id : ProjectID | None, optional
+            Project to activate first; the active project if None.
+        **kwargs : object
+            Passed on to ``get_network``.
+
+        Returns
+        -------
+        PandaNet | None
+            The network, or None if no network has the name.
+        """
+        kwargs |= _positional_options(
+            "get_network_by_name",
+            ("include_results", "only_tables", "project_id", "geo_mode", "variant", "convert"),
+            args,
+        )
+        project_id = kwargs.pop("project_id", project_id)
         if project_id:
             self.set_active_project_by_id(project_id)
         self.check_permission("read")
-        db = self._get_project_database()
-        net_id = self._get_net_id_from_name(name, db)
+        net_id = self._get_net_id_from_name(name, self._get_project_database())
         if net_id is None:
             return None
-        return self.get_network(
-            net_id,
-            include_results,
-            only_tables,
-            geo_mode=geo_mode,
-            variant=variant,
-            convert=convert,
-            **({"load_spec": load_spec} if load_spec is not None else {}),
-        )
+        return self.get_network(net_id, **kwargs)
 
     def get_network(
         self,
@@ -942,31 +949,35 @@ class PandaHub:
                     new_value = json.loads(value[11:], cls=io_pp.PPJSONDecoder, registry_class=registry)
                 net[key] = new_value
 
-    def get_subnet_by_name(
-        self,
-        name: str,
-        node_filter=None,
-        include_results: bool = True,
-        add_edge_branches=True,
-        geo_mode="string",
-        variant=None,
-        additional_filters: dict[str, Callable[[PandaNet], dict]] | None = None,
-    ) -> PandaNet | (tuple[PandaNet, list] | None):
-        """Load a subnetwork by name from the active project database."""
+    def get_subnet_by_name(self, name: str, *args: object, **kwargs: object) -> PandaNet | (tuple[PandaNet, list] | None):
+        """Load a subnetwork by name from the active project database.
+
+        Parameters
+        ----------
+        name : str
+            Name of the network. Raises a ``PandaHubError`` if several networks have it.
+        *args : object
+            Deprecated: the options in their old positional order (``node_filter``,
+            ``include_results``, ``add_edge_branches``, ``geo_mode``, ``variant``,
+            ``additional_filters``). Pass them as keyword arguments.
+        **kwargs : object
+            Passed on to ``get_subnet``.
+
+        Returns
+        -------
+        PandaNet | tuple[PandaNet, list] | None
+            The subnetwork (see ``get_subnet``), or None if no network has the name.
+        """
+        kwargs |= _positional_options(
+            "get_subnet_by_name",
+            ("node_filter", "include_results", "add_edge_branches", "geo_mode", "variant", "additional_filters"),
+            args,
+        )
         self.check_permission("read")
-        db = self._get_project_database()
-        net_id = self._get_net_id_from_name(name, db)
+        net_id = self._get_net_id_from_name(name, self._get_project_database())
         if net_id is None:
             return None
-        return self.get_subnet(
-            net_id,
-            node_filter=node_filter,
-            include_results=include_results,
-            add_edge_branches=add_edge_branches,
-            geo_mode=geo_mode,
-            variant=variant,
-            additional_filters=additional_filters,
-        )
+        return self.get_subnet(net_id, **kwargs)
 
     @re_arg({"bus_filter": "node_filter"})
     def get_subnet(
@@ -3290,6 +3301,41 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+def _positional_options(function: str, names: tuple[str, ...], args: tuple) -> dict:
+    """Map options passed positionally after the network name to keyword arguments.
+
+    Parameters
+    ----------
+    function : str
+        Name of the calling function, for the warning.
+    names : tuple[str, ...]
+        Option names in the old positional order.
+    args : tuple
+        Options passed positionally.
+
+    Returns
+    -------
+    dict
+        The options by name; empty if none were passed positionally.
+
+    Raises
+    ------
+    TypeError
+        If more options were passed than the old signature had.
+    """
+    if not args:
+        return {}
+    if len(args) > len(names):
+        msg = f"{function}() takes at most {len(names)} options after the name, {len(args)} were given"
+        raise TypeError(msg)
+    warnings.warn(
+        f"{function}(): passing options positionally is deprecated, pass them as keyword arguments",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return dict(zip(names, args, strict=False))
 
 
 def _check_load_spec_options(load_spec: LoadSpec | None, include_results: bool, only_tables: object) -> None:
