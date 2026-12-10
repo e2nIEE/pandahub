@@ -1,5 +1,9 @@
 # Change Log
 
+## 0.5.23
+🛠 Improvements
+* add `LoadSpec.with_skip_tables` to derive a spec that also skips some tables
+
 ## 0.5.22
 🛠 Improvements
 * `get_subnet` takes a `load_spec`: nodes, branches and switches are always loaded, node elements and all other tables follow the spec; the spec's columns apply to every table, the columns `get_subnet` reads itself are always loaded. `include_results` / `ignore_elements` still work and are converted into one, see [LOADSPEC.md](LOADSPEC.md#subnets)

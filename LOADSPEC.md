@@ -67,6 +67,7 @@ Things to know:
 Specs are immutable. To derive one, use:
 
 - `spec.with_columns(line=ALL)`: a copy with the column selection of some tables replaced.
+- `spec.with_skip_tables("area", "planning*")`: a copy that also skips these tables (names or `fnmatch` patterns).
 - `spec.merge(other)`: a spec that loads everything either of the two loads. Useful when two consumers of the same
   net each describe what they need. Tables: union of `tables`, intersection of `skip_tables`, results if either
   loads them. Columns per table: `ALL` wins; two includes are united; two excludes keep only the names both
