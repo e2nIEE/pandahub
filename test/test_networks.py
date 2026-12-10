@@ -554,3 +554,61 @@ def test_missing_network_raises_not_found(ph, load_spec_net_id, load):  # noqa: 
     with pytest.raises(PandaHubError, match="Network 999999 not found") as error:
         getattr(ph, load)(999999)
     assert error.value.status_code == 404
+
+
+@pytest.fixture
+def oberrhein_net_id(ph):
+    """Id of mv_oberrhein with results."""
+    ph.set_active_project("pytest")
+    name = "oberrhein_subnet_spec"
+    if not ph.network_with_name_exists(name):
+        net = nw_pp.mv_oberrhein()
+        pp.runpp(net)
+        ph.write_network_to_db(net, name)
+    return ph._get_net_id_from_name(name, ph._get_project_database())
+
+
+HV_NODES = {"vn_kv": 110}
+
+
+def test_get_subnet_load_spec_tables(ph, oberrhein_net_id):
+    """Nodes, branches and switches are always loaded; node elements follow the spec."""
+    spec = LoadSpec(tables=frozenset({"sgen", "res_bus"}))
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, load_spec=spec)
+    full = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES)
+
+    for table in ("bus", "trafo", "switch", "sgen", "res_bus"):
+        pd.testing.assert_frame_equal(subnet[table], full[table], obj=table)
+    assert not full.ext_grid.empty
+    assert subnet.ext_grid.empty
+    assert subnet.res_trafo.empty
+
+
+def test_get_subnet_load_spec_columns(ph, oberrhein_net_id):
+    """The spec's columns apply to every table, the columns get_subnet reads are kept."""
+    mv_nodes = {"vn_kv": 20}
+    spec = LoadSpec(default_columns=include("name"), columns={"res_bus": ALL})
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes, load_spec=spec)
+
+    for table in ("bus", "line", "trafo", "switch", "load", "res_bus"):
+        assert not subnet[table].empty, table
+    assert set(subnet.bus.columns) == {"name"}
+    assert set(subnet.line.columns) == {"name", "from_bus", "to_bus"}
+    assert set(subnet.trafo.columns) == {"name", "hv_bus", "lv_bus"}
+    assert set(subnet.switch.columns) == {"name", "bus", "element", "et"}
+    assert set(subnet.load.columns) == {"name", "bus"}
+    assert "vm_pu" in subnet.res_bus.columns
+    assert len(subnet.bus) == len(ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes).bus)
+
+
+def test_get_subnet_rejects_spec_with_old_options(ph, oberrhein_net_id):
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, include_results=False, load_spec=LoadSpec())
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, ignore_elements=["area"], load_spec=LoadSpec())
+
+
+def test_get_subnet_ignore_elements_keeps_node_elements(ph, oberrhein_net_id):
+    """As before, ignore_elements doesn't apply to node elements."""
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, ignore_elements=["ext_grid", "std_types"])
+    assert not subnet.ext_grid.empty
