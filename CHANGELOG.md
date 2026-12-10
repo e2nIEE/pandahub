@@ -1,5 +1,16 @@
 # Change Log
 
+## 0.5.21
+🛠 Improvements
+* add `LoadSpec` to select which tables and columns of a network are loaded, see [LOADSPEC.md](LOADSPEC.md)
+* `get_network` / `get_network_by_name` take a `load_spec`; `include_results` / `only_tables` still work and are converted into one
+* add `load_table` to load a single table (filter, projection, dtypes, geo conversion) as a DataFrame; `_add_element_from_collection` is now a wrapper around it
+* add `resolve_projection`, `merge_into_net` and `shares_index_with`
+* `get_network` reads the network metadata once instead of once per table
+
+🐛 Bug Fixes
+* `get_subnet` now filters result tables (`res_*`) by the indices of the subnet's elements; before, the prefix never matched and they were loaded in full
+
 ## 0.5.20
 🛠 Improvements
 * add `exclude_columns` to `_add_element_from_collection`, to load all stored properties except the given ones
