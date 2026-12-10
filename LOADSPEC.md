@@ -1,7 +1,8 @@
 # Loading parts of a network: LoadSpec
 
-By default, `PandaHub.get_network` loads every table of a network with all its columns. A `LoadSpec` restricts
-which tables are loaded and which columns of each table, so less data is read from MongoDB and decoded.
+By default, `PandaHub.get_network` and `PandaHub.get_subnet` load every table of a network with all its columns. A
+`LoadSpec` restricts which tables are loaded and which columns of each table, so less data is read from MongoDB and
+decoded.
 
 A `LoadSpec` only selects tables and columns. Which rows are loaded is not part of it: that is up to the `variant`
 argument (see [VARIANTS.md](VARIANTS.md)), `get_subnet` and the `filter` of `load_table`.
@@ -98,12 +99,39 @@ line = ph.load_table(0, "line", filter={"in_service": True}, projection=projecti
 - `dtypes` (the `dtypes` of the network metadata, all tables) is optional. Pass it when loading several tables;
   without it, `load_table` reads it from the network metadata for each table that has rows.
 - `load_table` returns geo columns as dicts by default (`geo_mode="dict"`), unlike `get_network` (`"string"`).
-- `merge_into_net(net, "line", line)` adds the loaded rows to a net, keeping the rows that are already there.
+- `load_into_net(net, "line", 0, filter=..., projection=...)` loads a table and adds its rows to a net, keeping the
+  rows that are already there (`load_table` + `merge_into_net`). Subclasses can override it to post-process every
+  table added to a net: `get_network`, `get_subnet` and `_add_element_from_collection` all load through it.
+
+## Subnets
+
+`get_subnet(net_id, node_filter=..., load_spec=spec)` applies a spec the same way as `get_network`, with one
+exception: the tables that make up the subnet are always loaded.
+
+- **Tables:** nodes, branches and switches are always loaded, whatever `tables`, `skip_tables` and `results` say.
+  Node elements (loads, generators, ...) and all other tables follow the spec. So a spec whose `tables` lists only
+  `{"area"}` loads a subnet without loads or generators.
+- **Columns:** the spec's selection applies to every table. The columns `get_subnet` reads itself are always loaded:
+  the node columns of branches and node elements (e.g. `from_bus` / `to_bus`, `bus`) and `et` of the switches.
+- **Same tables for `get_network`:** `ph.topology_tables(net_id)` returns the node, branch and node element tables of
+  a network. Add them to `tables` to load the same tables with `get_network` as with `get_subnet`:
+
+```python
+plannings = frozenset({"planning", "connection_request"})
+spec = LoadSpec(tables=ph.topology_tables(0) | plannings, default_columns=include("name", "geo"))
+subnet = ph.get_subnet(0, node_filter={"vn_kv": 20}, load_spec=spec)
+net = ph.get_network(0, load_spec=spec)
+```
+
+The columns can still differ: `get_network` loads exactly the selected columns and doesn't add the node columns. In
+this example, `net.line` has no `from_bus` / `to_bus`, `subnet.line` has them. List them in the spec if the code using
+the net needs them.
 
 ## Relation to the older options
 
 - `get_network(include_results=..., only_tables=...)` still works: the options are translated into a `LoadSpec`
   (`LoadSpec.from_options`). They can't be combined with `load_spec`.
 - `_add_element_from_collection` still works with `columns` / `exclude_columns`; it is now a wrapper around
-  `load_table` that adds the rows to a net. New code should use `load_table`.
-- `get_subnet` doesn't accept a `LoadSpec` yet.
+  `load_into_net`. New code should use `load_table` / `load_into_net`.
+- `get_subnet(include_results=..., ignore_elements=...)` still works: the options are translated into a `LoadSpec`.
+  As before, `ignore_elements` doesn't apply to node elements. They can't be combined with `load_spec`.

@@ -1,5 +1,21 @@
 # Change Log
 
+## 0.5.22
+🛠 Improvements
+* `get_subnet` takes a `load_spec`: nodes, branches and switches are always loaded, node elements and all other tables follow the spec; the spec's columns apply to every table, the columns `get_subnet` reads itself are always loaded. `include_results` / `ignore_elements` still work and are converted into one, see [LOADSPEC.md](LOADSPEC.md#subnets)
+* add `load_into_net` (load a table and add its rows to a net) and `topology_tables` (the node, branch and node element tables of a network)
+* `get_network`, `get_subnet` and `_add_element_from_collection` load every table through `load_into_net`; subclasses overriding `_add_element_from_collection` to post-process tables should override `load_into_net` instead
+* `get_subnet` takes the sector's tables from the overridable `_get_subnet_filter_data`; a network without `sector` in its metadata is treated as power, as in `get_network`
+* `get_network_by_name` / `get_subnet_by_name` forward all keyword arguments to `get_network` / `get_subnet` (`get_subnet_by_name` lacked `line_filter`, `ignore_elements`, `additional_edge_filters` and `return_edge_branch_nodes`); passing their options positionally is deprecated
+
+🐛 Bug Fixes
+* an unknown network id raises `PandaHubError` (404) instead of a `TypeError` / `AttributeError`
+* `get_net_from_db_by_id` returned `None` instead of the network
+* `get_subnet` shows its signature and docstring again (the `bus_filter` decorator hid them); `bus_filter` now raises a `DeprecationWarning` instead of printing a notice
+
+🏗 Chore
+* remove `load_networks_meta` (never worked) and a shadowed duplicate of `_get_net_collections`
+
 ## 0.5.21
 🛠 Improvements
 * add `LoadSpec` to select which tables and columns of a network are loaded, see [LOADSPEC.md](LOADSPEC.md)
