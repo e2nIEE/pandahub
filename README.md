@@ -31,6 +31,8 @@ np.False_
 >>> net_from_db.switch.loc[open_switch_idx, "closed"]
 np.True_
 ```
+To load only some tables or columns (e.g. a net without geodata or results), pass a `LoadSpec`, see
+[LOADSPEC.md](LOADSPEC.md).
 
 ## REST-api
 Run `uv sync --extra rest-api` to set up your venv with the required dependencies, then build the docker image and bring up a

@@ -2,9 +2,7 @@
 
 A ``LoadSpec`` answers two questions per table: is it loaded, and with which
 columns? Loaders resolve it per table with ``LoadSpec.loads_table`` and
-``resolve_projection``. Column names are literal on purpose: the ``dtypes``
-metadata of a network isn't a reliable list of stored columns (fields added
-later or by users are missing), so patterns couldn't be expanded reliably.
+``resolve_projection``.
 """
 
 from collections.abc import Iterable, Mapping
