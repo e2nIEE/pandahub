@@ -1095,7 +1095,7 @@ class PandaHub:
                 continue
             # for tables that share an index with an element (e.g. load->res_load) load only relevant entries
             for element in filtered_elements:
-                if _shares_index_with(table_name, element):
+                if shares_index_with(table_name, element):
                     element_filter = {"index": {"$in": net[element].index.tolist()}}
                     break
             else:
@@ -3376,7 +3376,7 @@ def merge_into_net(net: PandaNet, table: str, df: pd.DataFrame) -> None:
 RESULT_TABLE_SUFFIXES = ("", "_3ph", "_est", "_sc")
 
 
-def _shares_index_with(table_name: str, element: str) -> bool:
+def shares_index_with(table_name: str, element: str) -> bool:
     """Return whether a table is indexed like an element table, e.g. ``res_line`` or ``res_bus_3ph``.
 
     Only exact names match: a prefix test would also match tables of other elements

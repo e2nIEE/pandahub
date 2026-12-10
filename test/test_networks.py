@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 from pandapipes.toolbox import nets_equal
 
-from pandahub import ALL, LoadSpec, PandaHubError, exclude, include
-from pandahub.lib.PandaHub import _merge_queries, _shares_index_with, merge_into_net
+from pandahub import ALL, LoadSpec, PandaHubError, exclude, include, merge_into_net, shares_index_with
+from pandahub.lib.PandaHub import _merge_queries
 
 
 def test_additional_res_tables(ph):
@@ -278,7 +278,7 @@ def test_get_network_passes_dtypes_to_every_table(ph, monkeypatch):
 )
 def test_shares_index_with(table_name, element, expected):
     """Only result and geodata tables of exactly this element share its index."""
-    assert _shares_index_with(table_name, element) is expected
+    assert shares_index_with(table_name, element) is expected
 
 
 @pytest.mark.parametrize(

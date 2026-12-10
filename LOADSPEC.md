@@ -98,6 +98,7 @@ line = ph.load_table(0, "line", filter={"in_service": True}, projection=projecti
 - `dtypes` (the `dtypes` of the network metadata, all tables) is optional. Pass it when loading several tables;
   without it, `load_table` reads it from the network metadata for each table that has rows.
 - `load_table` returns geo columns as dicts by default (`geo_mode="dict"`), unlike `get_network` (`"string"`).
+- `merge_into_net(net, "line", line)` adds the loaded rows to a net, keeping the rows that are already there.
 
 ## Relation to the older options
 

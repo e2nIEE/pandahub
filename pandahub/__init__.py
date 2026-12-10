@@ -9,6 +9,8 @@ from pandahub.lib.PandaHub import (
     PandaPowerNet,
     ProjectID,
     SettingsValue,
+    merge_into_net,
+    shares_index_with,
 )
 
 __all__ = [
@@ -24,5 +26,7 @@ __all__ = [
     "SettingsValue",
     "exclude",
     "include",
+    "merge_into_net",
     "resolve_projection",
+    "shares_index_with",
 ]
