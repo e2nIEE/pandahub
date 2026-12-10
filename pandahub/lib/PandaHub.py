@@ -46,6 +46,7 @@ from pandahub.lib.database_toolbox import (
     serialize_object_data,
 )
 from pandahub.lib.datatypes import DATATYPES
+from pandahub.lib.load_spec import LoadSpec, resolve_projection
 from pandahub.lib.mongodb_indexes import MONGODB_INDEXES
 from pandahub.lib.settings import pandahub_settings as ph_settings
 
@@ -811,8 +812,10 @@ class PandaHub:
         geo_mode="string",
         variant=None,
         convert: bool = True,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet | None:
-        """Load a network by name from the active project database."""
+        """Load a network by name from the active project database; see ``get_network`` for ``load_spec``."""
         if project_id:
             self.set_active_project_by_id(project_id)
         self.check_permission("read")
@@ -821,7 +824,13 @@ class PandaHub:
         if net_id is None:
             return None
         return self.get_network(
-            net_id, include_results, only_tables, geo_mode=geo_mode, variant=variant, convert=convert
+            net_id,
+            include_results,
+            only_tables,
+            geo_mode=geo_mode,
+            variant=variant,
+            convert=convert,
+            **({"load_spec": load_spec} if load_spec is not None else {}),
         )
 
     def get_network(
@@ -832,9 +841,26 @@ class PandaHub:
         convert: bool = True,
         geo_mode: str = "string",
         variant=None,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet:
-        """Load a network by id from the active project database."""
+        """Load a network by id from the active project database.
+
+        Parameters
+        ----------
+        load_spec : LoadSpec | None, optional
+            Tables and columns to load. Replaces ``include_results`` and
+            ``only_tables``, which can't be combined with it. None loads what
+            ``include_results`` / ``only_tables`` select.
+
+        Raises
+        ------
+        ValueError
+            If ``load_spec`` is combined with ``include_results=False`` or
+            ``only_tables``.
+        """
         self.check_permission("read")
+        _check_load_spec_options(load_spec, include_results, only_tables)
         return self._get_net_from_db_by_id(
             net_id,
             include_results,
@@ -842,6 +868,8 @@ class PandaHub:
             convert=convert,
             geo_mode=geo_mode,
             variant=variant,
+            # only if given: subclasses may override this method without load_spec
+            **({"load_spec": load_spec} if load_spec is not None else {}),
         )
 
     def _get_net_from_db_by_id(
@@ -852,7 +880,12 @@ class PandaHub:
         convert: bool = True,
         geo_mode: str = "string",
         variant=None,
+        *,
+        load_spec: LoadSpec | None = None,
     ) -> PandaNet:
+        _check_load_spec_options(load_spec, include_results, only_tables)
+        if load_spec is None:
+            load_spec = LoadSpec.from_options(include_results, only_tables)
         db = self._get_project_database()
         meta = self._get_network_metadata(db, net_id)
 
@@ -863,15 +896,26 @@ class PandaHub:
         collection_names = self.get_net_collections(db)
         for collection_name in collection_names:
             el = self._element_name_of_collection(collection_name)
+            if not load_spec.loads_table(el):
+                continue
+            projection = resolve_projection(load_spec, el)
+            # via the overridable loader; columns / exclude_columns only if set, so
+            # subclasses overriding it without them keep working
+            projection_args = {}
+            if isinstance(projection, list):
+                projection_args["columns"] = projection
+            elif projection:
+                projection_args["exclude_columns"] = list(projection)
             self._add_element_from_collection(
                 net,
                 db,
                 el,
                 net_id,
-                include_results=include_results,
-                only_tables=only_tables,
                 geo_mode=geo_mode,
                 variant=variant,
+                # read once above; otherwise every table re-reads the metadata
+                dtypes=meta.get("dtypes"),
+                **projection_args,
             )
         # add data that is not stored in dataframes
         self.deserialize_and_update_data(net, meta)
@@ -1051,7 +1095,7 @@ class PandaHub:
                 continue
             # for tables that share an index with an element (e.g. load->res_load) load only relevant entries
             for element in filtered_elements:
-                if table_name.startswith((element + "_", "net_res_" + element)):
+                if shares_index_with(table_name, element):
                     element_filter = {"index": {"$in": net[element].index.tolist()}}
                     break
             else:
@@ -1250,7 +1294,7 @@ class PandaHub:
     def _add_element_from_collection(
         self,
         net,
-        db,
+        db,  # noqa: ARG002 - kept for callers passing it; load_table uses the active project database
         element_type: str,
         net_id,
         filter=None,  # noqa: A002
@@ -1267,6 +1311,9 @@ class PandaHub:
 
         Parameters
         ----------
+        db : Database
+            Unused, kept for compatibility: the table and the metadata are read from
+            the active project database.
         columns : list[str] or None, optional
             If given, restricts the mongodb query to these properties, so
             columns not listed here are never fetched or added to the
@@ -1294,40 +1341,81 @@ class PandaHub:
             return
         if not include_results and element_type.startswith("res_"):
             return
-        filter_dict = {"net_id": net_id, **self.get_variant_filter(variant)}
-        if filter is not None:
-            if "$or" in filter_dict and "$or" in filter:
-                # if 'or' is in both filters create 'and' with
-                # both to avoid override during filter merge
-                filter_and = {
-                    "$and": [
-                        {"$or": filter_dict.pop("$or")},
-                        {"$or": filter.pop("$or")},
-                    ]
-                }
-                filter_dict = {**filter_dict, **filter, **filter_and}
-            else:
-                filter_dict = {**filter_dict, **filter}
-
         projection = None
         if columns is not None:
-            projection = list(dict.fromkeys([*columns, "index", "net_id"]))
+            projection = list(columns)
         elif exclude_columns:
-            projection = {column: 0 for column in exclude_columns if column not in ("index", "net_id")} or None
-        data = (
-            self.get_project_collection(element_type, from_element_name=True)
-            .find(filter_dict, projection=projection)
-            .to_list()
+            projection = dict.fromkeys(exclude_columns, 0)
+        df = self.load_table(
+            net_id,
+            element_type,
+            filter=filter,
+            projection=projection,
+            dtypes=dtypes,
+            variant=variant,
+            geo_mode=geo_mode,
         )
+        if df is not None:
+            merge_into_net(net, element_type, df)
+
+    def load_table(
+        self,
+        net_id: int | str,
+        table: str,
+        *,
+        filter: dict | None = None,  # noqa: A002
+        projection: list[str] | dict[str, int] | None = None,
+        dtypes: dict | None = None,
+        variant: int | None = None,
+        geo_mode: str = "dict",
+    ) -> pd.DataFrame | None:
+        """Load one element table of a network.
+
+        Only loads: whether a table should be loaded at all is up to the caller (see
+        ``LoadSpec.loads_table``).
+
+        Parameters
+        ----------
+        net_id : int | str
+            Network id.
+        table : str
+            Element name of the table, e.g. ``"line"``.
+        filter : dict | None, optional
+            Additional MongoDB query, combined with the network and variant filter.
+        projection : list[str] | dict[str, int] | None, optional
+            Columns to load (list) or to leave out (``{column: 0}``), e.g. from
+            ``resolve_projection``; all columns if None. ``index`` and ``net_id``
+            are always loaded. Columns post-processed together
+            (``q_max_characteristic`` / ``q_min_characteristic``) must be loaded
+            together.
+        dtypes : dict | None, optional
+            ``dtypes`` of the network metadata (all tables). Pass it when loading
+            several tables; if None, it is read from the metadata once data was found.
+        variant : int | None, optional
+            Variant to load.
+        geo_mode : str, optional
+            Format of the geo columns: "dict", "string" or "shapely", by default "dict".
+
+        Returns
+        -------
+        pd.DataFrame | None
+            The table indexed by ``index``, without ``_id`` and ``net_id``, or None if
+            no rows match.
+        """
+        query = _merge_queries({"net_id": net_id, **self.get_variant_filter(variant)}, filter)
+        if isinstance(projection, list):
+            projection = list(dict.fromkeys([*projection, "index", "net_id"]))
+        elif projection:
+            projection = {column: 0 for column in projection if column not in ("index", "net_id")} or None
+        data = self.get_project_collection(table, from_element_name=True).find(query, projection=projection).to_list()
         if len(data) == 0:
-            return
+            return None
         if dtypes is None:
+            db = self._get_project_database()
             dtypes = db["_networks"].find_one({"_id": net_id}, projection={"dtypes"})["dtypes"]
         df = pd.DataFrame.from_records(data, index="index")
-        if element_type in dtypes:
-            dtypes_found_columns = {
-                column: dtype for column, dtype in dtypes[element_type].items() if column in df.columns
-            }
+        if table in dtypes:
+            dtypes_found_columns = {column: dtype for column, dtype in dtypes[table].items() if column in df.columns}
             df = df.astype(dtypes_found_columns, errors="ignore")
         df.index.name = None
         df = df.drop(columns=["_id", "net_id"])
@@ -1338,12 +1426,7 @@ class PandaHub:
         if "q_max_characteristic" in df.columns:
             df["q_max_characteristic"] = df["q_max_characteristic"].apply(json_to_object)
             df["q_min_characteristic"] = df["q_min_characteristic"].apply(json_to_object)
-        if element_type not in net or net[element_type].empty:
-            net[element_type] = df
-        else:
-            new_rows = set(df.index) - set(net[element_type].index)
-            if new_rows:
-                net[element_type] = pd.concat([net[element_type], df.loc[list(new_rows)]])
+        return df
 
     # -------------------------
     # Net element handling
@@ -3220,6 +3303,102 @@ def filter_switch_for_element(net) -> dict:
             },
         ]
     }
+
+
+def _check_load_spec_options(load_spec: LoadSpec | None, include_results: bool, only_tables: object) -> None:
+    """Raise if ``load_spec`` is combined with the options it replaces.
+
+    Parameters
+    ----------
+    load_spec : LoadSpec | None
+        Load spec, if given.
+    include_results : bool
+        ``include_results`` option; only its default (True) is allowed with a spec.
+    only_tables : object
+        ``only_tables`` option; must be None with a spec.
+
+    Raises
+    ------
+    ValueError
+        If a spec and ``include_results=False`` or ``only_tables`` are given.
+    """
+    if load_spec is not None and (not include_results or only_tables is not None):
+        msg = "pass either load_spec or include_results / only_tables, not both"
+        raise ValueError(msg)
+
+
+def _merge_queries(base: dict, extra: dict | None) -> dict:
+    """Combine two MongoDB queries without modifying them.
+
+    Parameters
+    ----------
+    base : dict
+        Query, e.g. the network and variant filter.
+    extra : dict | None
+        Additional query; its keys override those of ``base``.
+
+    Returns
+    -------
+    dict
+        Combined query. If both contain ``$or``, both conditions are kept in an
+        ``$and`` instead of one overriding the other.
+    """
+    if extra is None:
+        return dict(base)
+    if "$or" in base and "$or" in extra:
+        base = dict(base)
+        extra = dict(extra)
+        both = {"$and": [{"$or": base.pop("$or")}, {"$or": extra.pop("$or")}]}
+        return {**base, **extra, **both}
+    return {**base, **extra}
+
+
+def merge_into_net(net: PandaNet, table: str, df: pd.DataFrame) -> None:
+    """Add a loaded table to a network, keeping rows that are already there.
+
+    Parameters
+    ----------
+    net : PandaNet
+        Network the table is added to.
+    table : str
+        Element name of the table.
+    df : pd.DataFrame
+        Loaded rows, e.g. from ``PandaHub.load_table``.
+    """
+    if table not in net or net[table].empty:
+        net[table] = df
+        return
+    new_rows = set(df.index) - set(net[table].index)
+    if new_rows:
+        net[table] = pd.concat([net[table], df.loc[list(new_rows)]])
+
+
+RESULT_TABLE_SUFFIXES = ("", "_3ph", "_est", "_sc")
+
+
+def shares_index_with(table_name: str, element: str) -> bool:
+    """Return whether a table is indexed like an element table, e.g. ``res_line`` or ``res_bus_3ph``.
+
+    Only exact names match: a prefix test would also match tables of other elements
+    with their own index, e.g. ``res_trafo3w`` for ``trafo`` or ``bus_dc`` /
+    ``res_bus_dc`` for ``bus``.
+
+    Parameters
+    ----------
+    table_name : str
+        Name of the table, without the ``net_`` collection prefix.
+    element : str
+        Name of the element table, e.g. ``"line"``.
+
+    Returns
+    -------
+    bool
+        True for ``res_<element>`` with one of the ``RESULT_TABLE_SUFFIXES`` and for
+        ``<element>_geodata``.
+    """
+    return table_name == f"{element}_geodata" or any(
+        table_name == f"res_{element}{suffix}" for suffix in RESULT_TABLE_SUFFIXES
+    )
 
 
 def get_nodes_from_element(ntw, element: str, nd_cols) -> list:

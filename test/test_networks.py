@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 from pandapipes.toolbox import nets_equal
 
-from pandahub import PandaHubError
+from pandahub import ALL, LoadSpec, PandaHubError, exclude, include, merge_into_net, shares_index_with
+from pandahub.lib.PandaHub import _merge_queries
 
 
 def test_additional_res_tables(ph):
@@ -233,3 +234,220 @@ def test_add_element_from_collection_columns(ph):
 
     with pytest.raises(ValueError, match="can't be combined"):
         load(columns=["name"], exclude_columns=["big"])
+
+
+def test_get_network_passes_dtypes_to_every_table(ph, monkeypatch):
+    """get_network reads the metadata once and hands its dtypes to every table load."""
+    ph.set_active_project("pytest")
+    name = "dtypes_network"
+    if not ph.network_with_name_exists(name):
+        ph.write_network_to_db(nw_pp.simple_four_bus_system(), name)
+
+    received = []
+    original = ph._add_element_from_collection
+
+    def spy(*args, **kwargs):
+        received.append(kwargs.get("dtypes"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ph, "_add_element_from_collection", spy)
+    net = ph.get_network_by_name(name)
+
+    assert len(net.bus) == 4
+    assert received
+    assert all(dtypes is not None and "bus" in dtypes for dtypes in received)
+
+
+@pytest.mark.parametrize(
+    ("table_name", "element", "expected"),
+    [
+        ("res_bus", "bus", True),
+        ("res_bus_3ph", "bus", True),
+        ("res_line_est", "line", True),
+        ("res_trafo3w_sc", "trafo3w", True),
+        ("pipe_geodata", "pipe", True),
+        # other elements with their own index that only share the name prefix
+        ("res_trafo3w", "trafo", False),
+        ("res_trafo3w_sc", "trafo", False),
+        ("bus_dc", "bus", False),
+        ("res_bus_dc", "bus", False),
+        ("line_dc", "line", False),
+        # the collection name still carries the net_ prefix
+        ("net_res_bus", "bus", False),
+    ],
+)
+def test_shares_index_with(table_name, element, expected):
+    """Only result and geodata tables of exactly this element share its index."""
+    assert shares_index_with(table_name, element) is expected
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"columns": ["name"]},
+        {"exclude_columns": ["big"]},
+        {"filter": {"name": "b"}},
+    ],
+)
+def test_load_table_matches_add_element_from_collection(ph, kwargs):
+    """The old loader is a wrapper around load_table and returns the same table."""
+    ph.set_active_project("pytest")
+    name = "projection_network"
+    if not ph.network_with_name_exists(name):
+        net = pp.create_empty_network()
+        pp.create_buses(net, 2, vn_kv=0.4, name=["a", "b"])
+        net.bus["big"] = [{"values": [1, 2]}, {"values": [3]}]
+        ph.write_network_to_db(net, name)
+    db = ph._get_project_database()
+    net_id = ph._get_net_id_from_name(name, db)
+
+    net = pp.create_empty_network()
+    ph._add_element_from_collection(net, db, "bus", net_id, **kwargs)
+
+    projection = None
+    if "columns" in kwargs:
+        projection = kwargs["columns"]
+    elif "exclude_columns" in kwargs:
+        projection = dict.fromkeys(kwargs["exclude_columns"], 0)
+    df = ph.load_table(net_id, "bus", filter=kwargs.get("filter"), projection=projection, geo_mode="string")
+
+    pd.testing.assert_frame_equal(df, net.bus, check_dtype=False)
+    assert ph.load_table(net_id, "bus", filter={"name": "missing"}) is None
+
+
+def test_add_element_from_collection_reads_no_metadata_without_rows(ph):
+    """Without dtypes, the metadata is only read once rows were found."""
+    ph.set_active_project("pytest")
+    db = ph._get_project_database()
+    net = pp.create_empty_network()
+    # no _networks document exists for this id
+    ph._add_element_from_collection(net, db, "bus", 987654)
+    assert net.bus.empty
+
+
+def test_merge_queries_keeps_both_or_conditions_and_inputs():
+    base = {"net_id": 1, "$or": [{"variant": None}]}
+    extra = {"$or": [{"index": 1}, {"index": 2}], "name": "a"}
+    merged = _merge_queries(base, extra)
+    assert merged == {
+        "net_id": 1,
+        "name": "a",
+        "$and": [{"$or": [{"variant": None}]}, {"$or": [{"index": 1}, {"index": 2}]}],
+    }
+    assert "$or" in base
+    assert "$or" in extra
+    assert _merge_queries(base, None) == base
+    assert _merge_queries({"net_id": 1}, {"name": "a"}) == {"net_id": 1, "name": "a"}
+
+
+def test_merge_into_net_keeps_existing_rows():
+    net = pp.create_empty_network()
+    merge_into_net(net, "bus", pd.DataFrame({"name": ["a", "b"]}, index=[0, 1]))
+    merge_into_net(net, "bus", pd.DataFrame({"name": ["changed", "c"]}, index=[1, 2]))
+    assert net.bus["name"].to_dict() == {0: "a", 1: "b", 2: "c"}
+
+
+@pytest.fixture
+def load_spec_net_id(ph):
+    """Id of a small network stored with results."""
+    ph.set_active_project("pytest")
+    name = "load_spec_network"
+    if not ph.network_with_name_exists(name):
+        net = nw_pp.simple_four_bus_system()
+        pp.runpp(net)
+        ph.write_network_to_db(net, name)
+    return ph._get_net_id_from_name(name, ph._get_project_database())
+
+
+def test_get_network_default_spec_matches_options(ph, load_spec_net_id):
+    """Without restrictions, a spec loads the same as the old options."""
+    old = ph.get_network(load_spec_net_id)
+    new = ph.get_network(load_spec_net_id, load_spec=LoadSpec())
+    for table in ("bus", "line", "load", "res_bus"):
+        assert len(old[table]) > 0
+        pd.testing.assert_frame_equal(new[table], old[table])
+
+    old = ph.get_network(load_spec_net_id, include_results=False, only_tables=["bus", "res_bus"])
+    new = ph.get_network(load_spec_net_id, load_spec=LoadSpec(results=False, tables=frozenset({"bus", "res_bus"})))
+    for table in ("bus", "line", "res_bus"):
+        pd.testing.assert_frame_equal(new[table], old[table])
+    assert len(new.bus) > 0
+    assert new.line.empty
+    assert new.res_bus.empty
+
+
+def test_get_network_load_spec_tables(ph, load_spec_net_id):
+    net = ph.get_network(load_spec_net_id, load_spec=LoadSpec(tables=frozenset({"bus", "line"})))
+    assert len(net.bus) == 4
+    assert len(net.line) > 0
+    assert net.load.empty
+    assert net.res_bus.empty
+
+    net = ph.get_network(load_spec_net_id, load_spec=LoadSpec(skip_tables=frozenset({"res_*", "load"})))
+    assert len(net.bus) == 4
+    assert net.load.empty
+    assert net.res_bus.empty
+
+
+def test_get_network_load_spec_columns(ph, load_spec_net_id):
+    spec = LoadSpec(default_columns=include("name"), columns={"line": ALL, "trafo": exclude("vn_hv_kv")})
+    net = ph.get_network(load_spec_net_id, load_spec=spec, convert=False)
+    assert list(net.bus.columns) == ["name"]
+    assert len(net.bus) == 4
+    full = ph.get_network(load_spec_net_id, convert=False)
+    assert set(net.line.columns) == set(full.line.columns)
+    assert "vn_hv_kv" not in net.trafo.columns
+    assert "vn_lv_kv" in net.trafo.columns
+
+    by_name = ph.get_network_by_name("load_spec_network", load_spec=spec, convert=False)
+    assert list(by_name.bus.columns) == ["name"]
+
+
+def test_get_network_works_with_overrides_using_old_signatures(ph, load_spec_net_id, monkeypatch):
+    """Subclasses overriding the loaders without load_spec / exclude_columns keep working."""
+    original_loader = ph._add_element_from_collection
+    original_get = ph._get_net_from_db_by_id
+
+    def old_loader(
+        net,
+        db,
+        element_type,
+        net_id,
+        filter=None,  # noqa: A002
+        include_results=True,
+        only_tables=None,
+        geo_mode="string",
+        variant=None,
+        dtypes=None,
+        columns=None,
+    ):
+        original_loader(
+            net,
+            db,
+            element_type,
+            net_id,
+            filter=filter,
+            include_results=include_results,
+            only_tables=only_tables,
+            geo_mode=geo_mode,
+            variant=variant,
+            dtypes=dtypes,
+            columns=columns,
+        )
+
+    def old_get(net_id, include_results=True, only_tables=None, convert=True, geo_mode="string", variant=None):
+        return original_get(net_id, include_results, only_tables, convert=convert, geo_mode=geo_mode, variant=variant)
+
+    monkeypatch.setattr(ph, "_add_element_from_collection", old_loader)
+    monkeypatch.setattr(ph, "_get_net_from_db_by_id", old_get)
+    net = ph.get_network(load_spec_net_id, include_results=False)
+    assert len(net.bus) == 4
+    assert net.res_bus.empty
+
+
+def test_get_network_rejects_spec_with_old_options(ph, load_spec_net_id):
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_network(load_spec_net_id, only_tables=["bus"], load_spec=LoadSpec())
+    with pytest.raises(ValueError, match="not both"):
+        ph.get_network(load_spec_net_id, include_results=False, load_spec=LoadSpec())
