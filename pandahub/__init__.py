@@ -1,4 +1,4 @@
-__version__ = "0.5.22"
+__version__ = "0.5.23"
 
 from pandahub.lib.load_spec import ALL, Columns, LoadSpec, exclude, include, resolve_projection
 from pandahub.lib.PandaHub import (
