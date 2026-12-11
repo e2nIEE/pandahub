@@ -6,7 +6,7 @@ import json
 import logging
 import time
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from functools import reduce, wraps
 from inspect import _empty, signature
 from itertools import chain
@@ -24,9 +24,8 @@ import pymongoarrow.monkey
 from bson.errors import InvalidId
 from bson.objectid import ObjectId
 from packaging import version
-from pandapipes import BranchComponent, FromSerializableRegistryPpipe
+from pandapipes import FromSerializableRegistryPpipe
 from pandapipes import from_json_string as from_json_pps
-from pandapipes.component_models import NodeElementComponent
 from pymongo import MongoClient, ReplaceOne, ReturnDocument
 from pymongo.collection import Collection
 from pymongo.database import Database
@@ -49,6 +48,16 @@ from pandahub.lib.datatypes import DATATYPES
 from pandahub.lib.load_spec import LoadSpec, resolve_projection
 from pandahub.lib.mongodb_indexes import MONGODB_INDEXES
 from pandahub.lib.settings import pandahub_settings as ph_settings
+from pandahub.lib.topology import (
+    POWER_TOPOLOGY,
+    ComponentClass,
+    TopologySchema,
+    merge_components,
+    pipe_topology,
+    public_pipe_components,
+    set_component_list,
+    stored_components_in_use,
+)
 
 logger = logging.getLogger(__name__)
 pymongoarrow.monkey.patch_all()
@@ -929,6 +938,7 @@ class PandaHub:
             )
         # add data that is not stored in dataframes
         self.deserialize_and_update_data(net, meta)
+        self._set_component_list(net, meta)
 
         if convert:
             package.convert_format(net)
@@ -1159,6 +1169,7 @@ class PandaHub:
                 element_filter = None
             load(table_name, element_filter)
         self.deserialize_and_update_data(net, meta)
+        self._set_component_list(net, meta)
         if return_edge_branch_nodes:
             return net, branch_nodes_outside
         return net
@@ -1166,10 +1177,8 @@ class PandaHub:
     def topology_tables(self, net_id: int | str) -> frozenset[str]:
         """Return the tables ``get_subnet`` builds a subnet from.
 
-        Nodes, branches (incl. switches) and node elements of the network's sector.
-        Useful for a ``LoadSpec`` whose ``tables`` should contain the topology, e.g.
-        to load the same tables with ``get_network`` as with ``get_subnet``. Tables
-        a caller adds via ``additional_edge_filters`` are not included.
+        Deprecated: use ``topology_schema(sector).tables``, which needs no database
+        access.
 
         Parameters
         ----------
@@ -1179,26 +1188,172 @@ class PandaHub:
         Returns
         -------
         frozenset[str]
-            Element names of the topology tables.
+            Element names of the network's topology tables.
         """
+        warnings.warn(
+            "topology_tables(net_id) is deprecated, use topology_schema(sector).tables",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.check_permission("read")
         meta = self._get_network_metadata(self._get_project_database(), net_id)
-        is_power = meta.get("sector", "power") == "power"
-        net = pp.create_empty_network() if is_power else pps.create_empty_network()
-        node_name, branch_tables, _, _, _, node_elements = self._get_subnet_filter_data(set(), net, meta)
-        return frozenset({node_name, *branch_tables, *node_elements})
+        return self._net_topology(meta).tables
 
-    def _get_subnet_filter_data(self, filtered_elements: set, net: PandaNet, metadata: dict) -> tuple:
+    def pipe_components(self, sector: str) -> Sequence[ComponentClass]:  # noqa: ARG002 - for overrides
+        """Return the pandapipes component classes of pipe networks of a sector.
+
+        Override to use other or custom components, e.g. a subclass replacing a
+        component (same table name) or a component with its own table. The list defines
+        the topology of the sector's networks (``topology_schema``) and their
+        ``component_list`` after loading.
+
+        Parameters
+        ----------
+        sector : str
+            Sector of the network as stored in its metadata, e.g. ``"gas"``.
+
+        Returns
+        -------
+        Sequence[type[Component]]
+            The components pandapipes registers in an empty network.
+        """
+        return public_pipe_components()
+
+    def topology_schema(self, sector: str) -> TopologySchema:
+        """Return the node, branch and node element tables of a sector.
+
+        The same for full networks and subnets. Override to add tables that aren't
+        pandapipes components or to change the power topology; for pipe components
+        override ``pipe_components``.
+
+        Parameters
+        ----------
+        sector : str
+            Sector of the network as stored in its metadata; ``"power"`` or a pipe sector.
+
+        Returns
+        -------
+        TopologySchema
+            ``POWER_TOPOLOGY`` for power, otherwise derived from ``pipe_components``.
+        """
+        if sector == "power":
+            return POWER_TOPOLOGY
+        return pipe_topology(self.pipe_components(sector))
+
+    @staticmethod
+    def _decode_stored_components(metadata: dict) -> list[ComponentClass]:
+        """Return the ``component_list`` stored with a pipe network.
+
+        Parameters
+        ----------
+        metadata : dict
+            Network metadata.
+
+        Returns
+        -------
+        list[type[Component]]
+            The stored component classes, empty if there is no stored list.
+        """
+        value = metadata.get("data", {}).get("component_list")
+        if not isinstance(value, str):
+            return []
+        value = value.removeprefix("serialized_")
+        return json.loads(value, cls=io_pp.PPJSONDecoder, registry_class=FromSerializableRegistryPpipe)
+
+    def _stored_components(self, metadata: dict, stored: list[ComponentClass] | None = None) -> list[ComponentClass]:
+        """Return the components of the ``component_list`` stored with a pipe network that are in use.
+
+        Transition until the stored list is no longer read: components a network was
+        written with keep working without overriding ``pipe_components``. A stored
+        component is in use unless ``pipe_components`` provides a subclass of it for the
+        same table (see ``stored_components_in_use``). Components in use that the hook
+        doesn't provide raise a ``DeprecationWarning``, once per class.
+
+        Parameters
+        ----------
+        metadata : dict
+            Network metadata.
+        stored : list[type[Component]] | None, optional
+            The decoded stored list, if already at hand; decoded from ``metadata`` otherwise.
+
+        Returns
+        -------
+        list[type[Component]]
+            The stored component classes in use, empty if there is no stored list.
+        """
+        if stored is None:
+            stored = self._decode_stored_components(metadata)
+        if not stored:
+            return []
+        provided = self.pipe_components(metadata.get("sector"))
+        in_use = stored_components_in_use(provided, stored)
+        for component in set(in_use) - set(provided) - _warned_components:
+            _warned_components.add(component)
+            warnings.warn(
+                f"component {component.__module__}.{component.__name__} is only known from the "
+                "component_list stored with the network, which will no longer be read; "
+                "override PandaHub.pipe_components to provide it",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+        return in_use
+
+    def _net_topology(self, metadata: dict) -> TopologySchema:
+        """Return the topology of a network: its sector's schema plus stored components.
+
+        Parameters
+        ----------
+        metadata : dict
+            Network metadata.
+
+        Returns
+        -------
+        TopologySchema
+            ``topology_schema`` of the sector, with the tables of the stored components
+            in use taking precedence.
+        """
+        sector = metadata.get("sector", "power")
+        schema = self.topology_schema(sector)
+        if sector == "power":
+            return schema
+        return schema.with_components(self._stored_components(metadata))
+
+    def _set_component_list(self, net: PandaNet, metadata: dict) -> None:
+        """Set the ``component_list`` of a loaded pipe network.
+
+        The components of ``pipe_components`` combined with the stored ones in use. If a
+        list is stored, its order is kept (pandapipes builds its internal arrays in this
+        order), other components follow.
+
+        Parameters
+        ----------
+        net : PandaNet
+            Loaded network, changed in place; power networks are left unchanged.
+        metadata : dict
+            Network metadata.
+        """
+        sector = metadata.get("sector", "power")
+        if sector == "power":
+            return
+        stored = self._decode_stored_components(metadata)
+        in_use = self._stored_components(metadata, stored)
+        components = merge_components(self.pipe_components(sector), in_use)
+        stored_order = {component.table_name(): i for i, component in enumerate(stored)}
+        components.sort(key=lambda component: stored_order.get(component.table_name(), len(stored_order)))
+        set_component_list(net, components, create_tables=in_use)
+
+    def _get_subnet_filter_data(self, filtered_elements: set, net: PandaNet, metadata: dict) -> tuple:  # noqa: ARG002 - for overrides
         """Return the node / branch table configuration of a network's sector for ``get_subnet``.
 
-        Override to support other sectors or components.
+        The tables come from ``topology_schema``; override this method only to change
+        how ``get_subnet`` filters or follows the branches.
 
         Parameters
         ----------
         filtered_elements : set
             Tables loaded with their own filter; the topology tables are added to it.
         net : PandaNet
-            Empty network of the sector; pandapipes components are added to it.
+            Empty network of the sector; not used, kept for overrides.
         metadata : dict
             Network metadata.
 
@@ -1208,9 +1363,8 @@ class PandaHub:
             ``(node_name, branch_tables, branch_node_cols, special_filters,
             get_nodes_func, node_elements)``.
         """
-        if metadata.get("sector", "power") == "power":
-            return get_subnet_filter_data_power(filtered_elements)
-        return get_subnet_filter_data_pipe(net, filtered_elements, metadata)
+        is_power = metadata.get("sector", "power") == "power"
+        return _subnet_filter_data(self._net_topology(metadata), filtered_elements, is_power=is_power)
 
     def _collection_name_of_element(self, element: str) -> str:
         """Get the project collection name for an element."""
@@ -3614,76 +3768,74 @@ def get_nodes_from_switch(ntw, _, _nd_cols) -> list:
     return [ntw.switch.bus.to_numpy(), ntw.switch.loc[ntw.switch.et == "b", "element"].to_numpy()]
 
 
-def get_subnet_filter_data_power(filtered_elements) -> tuple:
-    """Return the node/branch table configuration for filtering a pandapower subnetwork."""
-    node_name = "bus"
-    branch_tables = ["line", "trafo", "trafo3w", "switch"]
-    branch_node_cols = [
-        ("from_bus", "to_bus"),
-        ("hv_bus", "lv_bus"),
-        ("hv_bus", "lv_bus", "mv_bus"),
-        ("bus", "element"),
-    ]
-    special_filters = {"switch": switch_filter}
+# pipe components only known from a stored component_list, warned about once
+_warned_components: set[ComponentClass] = set()
+
+
+def _subnet_filter_data(schema: TopologySchema, filtered_elements: set, *, is_power: bool) -> tuple:
+    """Return the ``get_subnet`` configuration of a topology.
+
+    Parameters
+    ----------
+    schema : TopologySchema
+        Topology of the network.
+    filtered_elements : set
+        Tables loaded with their own filter; the topology tables are added to it.
+    is_power : bool
+        Whether switches are power switches (filtered by ``et``).
+
+    Returns
+    -------
+    tuple
+        ``(node_name, branch_tables, branch_node_cols, special_filters,
+        get_nodes_func, node_elements)``; the lists are new, callers may extend them.
+    """
+    branch_tables = list(schema.branches)
     get_nodes_func = dict.fromkeys(branch_tables, get_nodes_from_element)
-    get_nodes_func["switch"] = get_nodes_from_switch
-    # add node elements
-    node_elements = [
-        "load",
-        "asymmetric_load",
-        "sgen",
-        "asymmetric_sgen",
-        "gen",
-        "ext_grid",
-        "shunt",
-        "xward",
-        "ward",
-        "motor",
-        "storage",
-    ]
-    branch_elements = ["trafo", "line", "trafo3w", "switch", "impedance"]
-    filtered_elements |= set(node_elements) | set(branch_elements) | {"bus"}
-    return (
-        node_name,
-        branch_tables,
-        branch_node_cols,
-        special_filters,
-        get_nodes_func,
-        node_elements,
-    )
-
-
-def get_subnet_filter_data_pipe(net, filtered_elements, metadata) -> tuple:
-    """Return the node/branch table configuration for filtering a pandapipes subnetwork."""
-    node_name = "junction"
-    component_list = []
-    if "data" in metadata and "component_list" in metadata["data"]:
-        component_list = json.loads(
-            metadata["data"]["component_list"][11:],
-            cls=io_pp.PPJSONDecoder,
-            registry_class=FromSerializableRegistryPpipe,
-        )
-    branch_tables = []
-    branch_node_cols = []
-    node_elements = []
-    for c in component_list:
-        pps.add_new_component(net, c)
-        filtered_elements.add(c.table_name())
-        if issubclass(c, BranchComponent):
-            branch_tables.append(c.table_name())
-            branch_node_cols.append(c.from_to_node_cols())
-        if issubclass(c, NodeElementComponent):
-            node_elements.append(c.table_name())
     special_filters = {}
-    get_nodes_func = dict.fromkeys(branch_tables, get_nodes_from_element)
+    filtered_elements |= schema.tables
+    if is_power:
+        special_filters["switch"] = switch_filter
+        get_nodes_func["switch"] = get_nodes_from_switch
+        # skipped by the other-tables loop but loaded by no other loop (open: add it as a branch)
+        filtered_elements.add("impedance")
     return (
-        node_name,
+        schema.node,
         branch_tables,
-        branch_node_cols,
+        list(schema.branches.values()),
         special_filters,
         get_nodes_func,
-        node_elements,
+        list(schema.node_elements),
     )
+
+
+def get_subnet_filter_data_power(filtered_elements) -> tuple:
+    """Return the node/branch table configuration for filtering a pandapower subnetwork.
+
+    Deprecated: use ``PandaHub.topology_schema("power")``.
+    """
+    warnings.warn(
+        "get_subnet_filter_data_power is deprecated, use PandaHub.topology_schema", DeprecationWarning, stacklevel=2
+    )
+    return _subnet_filter_data(POWER_TOPOLOGY, filtered_elements, is_power=True)
+
+
+def get_subnet_filter_data_pipe(net, filtered_elements, metadata) -> tuple:  # noqa: ARG001 - old signature
+    """Return the node/branch table configuration for filtering a pandapipes subnetwork.
+
+    Deprecated: use ``PandaHub.topology_schema(sector)``. Uses the public pandapipes
+    components plus those stored in the metadata.
+    """
+    warnings.warn(
+        "get_subnet_filter_data_pipe is deprecated, use PandaHub.topology_schema", DeprecationWarning, stacklevel=2
+    )
+    stored = []
+    value = metadata.get("data", {}).get("component_list")
+    if isinstance(value, str):
+        value = value.removeprefix("serialized_")
+        stored = json.loads(value, cls=io_pp.PPJSONDecoder, registry_class=FromSerializableRegistryPpipe)
+    schema = pipe_topology(public_pipe_components()).with_components(stored)
+    return _subnet_filter_data(schema, filtered_elements, is_power=False)
 
 
 if __name__ == "__main__":

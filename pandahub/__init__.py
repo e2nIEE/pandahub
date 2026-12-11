@@ -12,9 +12,17 @@ from pandahub.lib.PandaHub import (
     merge_into_net,
     shares_index_with,
 )
+from pandahub.lib.topology import (
+    POWER_TOPOLOGY,
+    TopologySchema,
+    pipe_topology,
+    public_pipe_components,
+    set_component_list,
+)
 
 __all__ = [
     "ALL",
+    "POWER_TOPOLOGY",
     "Columns",
     "LoadSpec",
     "PandaHub",
@@ -24,9 +32,13 @@ __all__ = [
     "PandaPowerNet",
     "ProjectID",
     "SettingsValue",
+    "TopologySchema",
     "exclude",
     "include",
     "merge_into_net",
+    "pipe_topology",
+    "public_pipe_components",
     "resolve_projection",
+    "set_component_list",
     "shares_index_with",
 ]

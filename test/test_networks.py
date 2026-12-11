@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from pandapipes.toolbox import nets_equal
 
-from pandahub import ALL, LoadSpec, PandaHubError, exclude, include, merge_into_net, shares_index_with
+from pandahub import ALL, LoadSpec, PandaHubError, TopologySchema, exclude, include, merge_into_net, shares_index_with
 from pandahub.lib.PandaHub import _merge_queries
 
 
@@ -521,12 +521,14 @@ def test_add_element_from_collection_loads_through_load_into_net(ph, load_spec_n
     assert len(net.bus) == 4
 
 
+@pytest.mark.filterwarnings("ignore:topology_tables:DeprecationWarning")
 def test_topology_tables_power(ph, load_spec_net_id):
     tables = ph.topology_tables(load_spec_net_id)
     assert {"bus", "line", "trafo", "trafo3w", "switch", "load", "sgen", "ext_grid"} <= tables
     assert not tables & {"res_bus", "std_types", "area"}
 
 
+@pytest.mark.filterwarnings("ignore:topology_tables:DeprecationWarning")
 def test_topology_tables_pipes(ph):
     ph.set_active_project("pytest")
     name = "topology_pipes"
@@ -537,18 +539,25 @@ def test_topology_tables_pipes(ph):
     assert "bus" not in tables
 
 
-def test_topology_tables_and_get_subnet_use_the_overridable_filter_data(ph, load_spec_net_id, monkeypatch):
-    original = ph._get_subnet_filter_data
-
-    def without_sgen(filtered_elements, net, metadata):
-        data = original(filtered_elements, net, metadata)
-        return (*data[:5], [e for e in data[5] if e != "sgen"])
-
-    monkeypatch.setattr(ph, "_get_subnet_filter_data", without_sgen)
-    assert "sgen" not in ph.topology_tables(load_spec_net_id)
-    assert "load" in ph.topology_tables(load_spec_net_id)
+def test_topology_tables_is_deprecated(ph, load_spec_net_id):
+    with pytest.warns(DeprecationWarning, match=r"topology_schema\(sector\)"):
+        assert ph.topology_tables(load_spec_net_id) == ph.topology_schema("power").tables
 
 
+@pytest.mark.filterwarnings("ignore:topology_tables:DeprecationWarning")
+def test_topology_tables_and_get_subnet_use_the_overridable_schema(ph, oberrhein_net_id, monkeypatch):
+    schema = ph.topology_schema("power")
+    without_sgen = TopologySchema(schema.node, schema.branches, tuple(e for e in schema.node_elements if e != "sgen"))
+    monkeypatch.setattr(ph, "topology_schema", lambda sector: without_sgen)  # noqa: ARG005
+    assert "sgen" not in ph.topology_tables(oberrhein_net_id)
+    assert "load" in ph.topology_tables(oberrhein_net_id)
+    # sgen is no node element any more: loaded as one of the other tables, unfiltered
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES)
+    assert len(subnet.sgen) == len(ph.get_network(oberrhein_net_id).sgen)
+    assert not subnet.sgen.bus.isin(subnet.bus.index).all()
+
+
+@pytest.mark.filterwarnings("ignore:topology_tables:DeprecationWarning")
 @pytest.mark.parametrize("load", ["get_network", "get_subnet", "topology_tables"])
 def test_missing_network_raises_not_found(ph, load_spec_net_id, load):  # noqa: ARG001
     with pytest.raises(PandaHubError, match="Network 999999 not found") as error:
