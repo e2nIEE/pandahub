@@ -114,19 +114,53 @@ exception: the tables that make up the subnet are always loaded.
   `{"area"}` loads a subnet without loads or generators.
 - **Columns:** the spec's selection applies to every table. The columns `get_subnet` reads itself are always loaded:
   the node columns of branches and node elements (e.g. `from_bus` / `to_bus`, `bus`) and `et` of the switches.
-- **Same tables for `get_network`:** `ph.topology_tables(net_id)` returns the node, branch and node element tables of
-  a network. Add them to `tables` to load the same tables with `get_network` as with `get_subnet`:
+- **Same tables for `get_network`:** `ph.topology_schema(sector).tables` returns the node, branch and node element
+  tables of a sector (see [Topology](#topology)). Add them to `tables` to load the same tables with `get_network` as
+  with `get_subnet`:
 
 ```python
 plannings = frozenset({"planning", "connection_request"})
-spec = LoadSpec(tables=ph.topology_tables(0) | plannings, default_columns=include("name", "geo"))
+spec = LoadSpec(tables=ph.topology_schema("power").tables | plannings, default_columns=include("name", "geo"))
 subnet = ph.get_subnet(0, node_filter={"vn_kv": 20}, load_spec=spec)
 net = ph.get_network(0, load_spec=spec)
 ```
 
 The columns can still differ: `get_network` loads exactly the selected columns and doesn't add the node columns. In
 this example, `net.line` has no `from_bus` / `to_bus`, `subnet.line` has them. List them in the spec if the code using
-the net needs them.
+the net needs them (`TopologySchema.node_columns(table)`).
+
+## Topology
+
+`TopologySchema` describes which tables make up the topology of a sector: the node table, the branch tables (incl.
+switches) with the columns holding their nodes, and the node element tables. It only depends on the sector, so it is the
+same for a full network and any subnet, and needs no database access.
+
+```python
+schema = ph.topology_schema("gas")
+schema.node                    # "junction"
+schema.branches["pipe"]        # ("from_junction", "to_junction")
+schema.node_columns("sink")    # ("junction",)
+schema.tables                  # node, branch and node element tables
+```
+
+- **Power:** `POWER_TOPOLOGY`, fixed.
+- **Pipe sectors:** derived from the pandapipes component classes of `ph.pipe_components(sector)`: branch components
+  become branches (`from_to_node_cols`), node element components node elements. By default these are the components
+  pandapipes registers in an empty network (`public_pipe_components()`).
+- `get_subnet` takes its tables from the schema, and `get_network` / `get_subnet` set the `component_list` of a loaded
+  pipe network to the components whose table is in the network.
+
+**Custom components:** override `pipe_components` in a `PandaHub` subclass. Return the complete list: a subclass with
+the same table name replaces the public component (e.g. a custom pressure control for `press_control`), a component
+with its own table adds it to the topology. Tables that aren't pandapipes components are added by overriding
+`topology_schema` (e.g. `super().topology_schema(sector)` plus a branch, via `TopologySchema(node, branches,
+node_elements)`).
+
+**Stored `component_list` (transition):** networks written by `write_network_to_db` store their `component_list` in the
+metadata. Until 0.6.0 it is still written and read: a stored component defines its table unless `pipe_components`
+provides a subclass of it for the same table, and a stored component the hook doesn't provide raises a
+`DeprecationWarning`. From 0.6.0 the stored list is ignored; override `pipe_components` for custom components.
+`topology_tables(net_id)` is deprecated, use `topology_schema(sector).tables`.
 
 ## Relation to the older options
 

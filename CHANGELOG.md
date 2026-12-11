@@ -3,6 +3,18 @@
 ## 0.5.23
 🛠 Improvements
 * add `LoadSpec.with_skip_tables` to derive a spec that also skips some tables
+* add `TopologySchema` and `PandaHub.topology_schema(sector)`: the node, branch and node element tables of a sector, without database access or an empty network; `get_subnet` takes its tables from it, see [LOADSPEC.md](LOADSPEC.md#topology)
+* add the hook `PandaHub.pipe_components(sector)`: the pandapipes components of pipe networks (default: those of an empty pandapipes network); override it for custom components. The pipe topology and the `component_list` of loaded networks follow it
+* `get_network` / `get_subnet` set the `component_list` of pipe networks to the components whose table is in the network; a stored `component_list` keeps its order
+
+⚠️ Deprecations
+* `topology_tables(net_id)`: use `topology_schema(sector).tables`
+* the `component_list` stored in the network metadata: still written and read, but a stored component the hook doesn't provide raises a `DeprecationWarning`; it will be ignored from 0.6.0
+* the module functions `get_subnet_filter_data_power` / `get_subnet_filter_data_pipe`
+
+🐛 Bug Fixes
+* pipe networks without a stored `component_list` (e.g. after removing it from the metadata) had an empty topology in `get_subnet`: no branches, no node elements
+* the stored `component_list` was decoded by cutting off its first 11 characters, also when it had no `serialized_` prefix
 
 ## 0.5.22
 🛠 Improvements
