@@ -114,6 +114,16 @@ def test_with_columns_returns_a_new_spec():
     assert spec.columns == {}
 
 
+def test_with_skip_tables_adds_patterns_and_returns_a_new_spec():
+    spec = LoadSpec(tables=frozenset({"line", "area"}), skip_tables=frozenset({"res_*"}))
+    changed = spec.with_skip_tables("area", "planning*")
+    assert changed.skip_tables == {"res_*", "area", "planning*"}
+    assert not changed.loads_table("area")
+    assert changed.loads_table("line")
+    assert changed.tables == spec.tables
+    assert spec.skip_tables == {"res_*"}
+
+
 def test_spec_is_immutable():
     spec = LoadSpec()
     with pytest.raises(pydantic.ValidationError):

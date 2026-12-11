@@ -156,6 +156,21 @@ class LoadSpec(BaseModel):
         """
         return self.model_copy(update={"columns": {**self.columns, **per_table}})
 
+    def with_skip_tables(self, *patterns: str) -> "LoadSpec":
+        """Return a copy that also skips the given tables.
+
+        Parameters
+        ----------
+        *patterns : str
+            Table names or ``fnmatch`` patterns, added to ``skip_tables``.
+
+        Returns
+        -------
+        LoadSpec
+            New spec; this one is unchanged.
+        """
+        return self.model_copy(update={"skip_tables": self.skip_tables | frozenset(patterns)})
+
     def merge(self, other: "LoadSpec") -> "LoadSpec":
         """Return a spec loading everything that this spec or ``other`` loads.
 
