@@ -1344,11 +1344,12 @@ class PandaHub:
         return schema.with_components(self._stored_components(metadata))
 
     def _set_component_list(self, net: PandaNet, metadata: dict) -> None:
-        """Set the ``component_list`` of a loaded pipe network.
+        """Set the ``component_list`` of a loaded pipe network and create its missing tables.
 
         The components of ``pipe_components`` combined with the stored ones in use. If a
         list is stored, its order is kept (pandapipes builds its internal arrays in this
-        order), other components follow.
+        order), other components follow. Each component without rows gets its empty
+        table with the component's dtypes, so every table of the sector exists.
 
         Parameters
         ----------
@@ -1365,7 +1366,7 @@ class PandaHub:
         components = merge_components(self.pipe_components(sector), in_use)
         stored_order = {component.table_name(): i for i, component in enumerate(stored)}
         components.sort(key=lambda component: stored_order.get(component.table_name(), len(stored_order)))
-        set_component_list(net, components, create_tables=in_use)
+        set_component_list(net, components, create_tables=components)
 
     def _get_subnet_filter_data(self, filtered_elements: set, net: PandaNet, metadata: dict) -> tuple:  # noqa: ARG002 - for overrides
         """Return the node / branch table configuration of a network's sector for ``get_subnet``.

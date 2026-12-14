@@ -178,6 +178,25 @@ def test_pipe_components_override(ph, custom_table_net_id, monkeypatch):
         assert CustomSink in net.component_list
 
 
+def test_components_without_rows_get_their_empty_table(ph, gas_net_id, monkeypatch):
+    """A component of the sector without rows gets its empty table and is listed."""
+    components = merge_components(public_pipe_components(), [CustomSink])
+    monkeypatch.setattr(ph, "pipe_components", lambda sector: components)  # noqa: ARG005
+
+    subnet = ph.get_subnet(gas_net_id, node_filter=_some_junctions(ph, gas_net_id))
+    full = ph.get_network(gas_net_id)
+    for net in (subnet, full):
+        assert net.custom_sink.empty
+        assert list(net.custom_sink.columns) == list(pps.create_empty_network().sink.columns)
+        assert CustomSink in net.component_list
+        assert set(net.component_list) == set(components)
+
+    # a network loaded with the empty table can be written again
+    ph.write_network_to_db(full, "gas_net_with_empty_custom_table", sector="gas", overwrite=True)
+    reloaded = ph.get_network(ph._get_net_id_from_name("gas_net_with_empty_custom_table", ph._get_project_database()))
+    assert reloaded.custom_sink.empty
+
+
 def test_without_override_a_custom_table_is_no_topology(ph, custom_table_net_id):
     subnet = ph.get_subnet(custom_table_net_id, node_filter=_some_junctions(ph, custom_table_net_id))
     full = ph.get_network(custom_table_net_id)

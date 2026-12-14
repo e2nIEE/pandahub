@@ -147,8 +147,9 @@ schema.tables                  # node, branch and node element tables
 - **Pipe sectors:** derived from the pandapipes component classes of `ph.pipe_components(sector)`: branch components
   become branches (`from_to_node_cols`), node element components node elements. By default these are the components
   pandapipes registers in an empty network (`public_pipe_components()`).
-- `get_subnet` takes its tables from the schema, and `get_network` / `get_subnet` set the `component_list` of a loaded
-  pipe network to the components whose table is in the network.
+- `get_subnet` takes its tables from the schema. `get_network` / `get_subnet` create the empty table of every component of
+  the sector that has no rows (with the component's dtypes) and set the `component_list` of a loaded pipe network to
+  all of them.
 
 **Custom components:** override `pipe_components` in a `PandaHub` subclass. Return the complete list: a subclass with
 the same table name replaces the public component (e.g. a custom pressure control for `press_control`), a component
