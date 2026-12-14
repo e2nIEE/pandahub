@@ -77,6 +77,15 @@ def _merge_columns(a: Columns, b: Columns) -> Columns:
     return exclude(*(excluded.names - included.names))
 
 
+def _require_columns(selection: Columns, names: Iterable[str]) -> Columns:
+    """Return a selection like ``selection`` that also loads ``names``."""
+    if selection.mode == "include":
+        return include(*(selection.names | frozenset(names)))
+    if selection.mode == "exclude":
+        return exclude(*(selection.names - frozenset(names)))
+    return ALL
+
+
 class LoadSpec(BaseModel):
     """Which tables a network load reads, and which columns of each table.
 
@@ -155,6 +164,27 @@ class LoadSpec(BaseModel):
             New spec; this one is unchanged.
         """
         return self.model_copy(update={"columns": {**self.columns, **per_table}})
+
+    def with_required(self, table: str, *columns: str) -> "LoadSpec":
+        """Return a copy in which a table loads the given columns, whatever its selection.
+
+        An include selection gets the columns, an exclude selection no longer leaves
+        them out, ``ALL`` stays. Whether the table is loaded at all doesn't change.
+        Like any column selection, the result survives ``merge``.
+
+        Parameters
+        ----------
+        table : str
+            Element name of the table.
+        *columns : str
+            Columns the table must load.
+
+        Returns
+        -------
+        LoadSpec
+            New spec; this one is unchanged.
+        """
+        return self.with_columns(**{table: _require_columns(self.columns_for(table), columns)})
 
     def with_skip_tables(self, *patterns: str) -> "LoadSpec":
         """Return a copy that also skips the given tables.

@@ -908,6 +908,7 @@ class PandaHub:
             load_spec = LoadSpec.from_options(include_results, only_tables)
         db = self._get_project_database()
         meta = self._get_network_metadata(db, net_id)
+        topology = self._net_topology(meta)
 
         package = pp if meta.get("sector", "power") == "power" else pps
         net = package.create_empty_network()
@@ -918,7 +919,8 @@ class PandaHub:
             el = self._element_name_of_collection(collection_name)
             if not load_spec.loads_table(el):
                 continue
-            projection = resolve_projection(load_spec, el)
+            # the node columns (and the type of switches), as get_subnet loads them
+            projection = resolve_projection(load_spec, el, _topology_columns(topology, el))
             # via the overridable loader; columns / exclude_columns only if set, so
             # subclasses overriding it without them keep working
             projection_args = {}
@@ -3687,6 +3689,27 @@ def get_nodes_from_switches(switch: SwitchSchema, net: PandaNet, _table: str, _n
     switches = net[switch.table]
     node_to_node = switches[switch.type_column] == switch.node_type
     return [switches[switch.node_column].to_numpy(), switches.loc[node_to_node, switch.element_column].to_numpy()]
+
+
+def _topology_columns(topology: TopologySchema, table: str) -> tuple[str, ...]:
+    """Return the columns of a table that make up the topology: node columns and the switch type.
+
+    Parameters
+    ----------
+    topology : TopologySchema
+        Topology of the network.
+    table : str
+        Table name.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The table's node columns, plus the type column for the switch table.
+    """
+    columns = topology.node_columns(table)
+    if topology.switch is not None and table == topology.switch.table:
+        columns = (*columns, topology.switch.type_column)
+    return columns
 
 
 def keep_switches_with_branch(net: PandaNet, switch: SwitchSchema) -> None:

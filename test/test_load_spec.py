@@ -124,6 +124,48 @@ def test_with_skip_tables_adds_patterns_and_returns_a_new_spec():
     assert spec.skip_tables == {"res_*"}
 
 
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        (include("name"), include("name", "bus")),
+        (exclude("bus", "geo"), exclude("geo")),
+        (exclude("bus"), ALL),
+        (ALL, ALL),
+    ],
+)
+def test_with_required(selection, expected):
+    spec = LoadSpec(columns={"load": selection}, results=False)
+    required = spec.with_required("load", "bus")
+    assert required.columns_for("load") == expected
+    assert required.results is False
+    assert spec.columns_for("load") == selection
+
+
+def test_with_required_starts_from_the_default_columns():
+    spec = LoadSpec(default_columns=include("name"))
+    required = spec.with_required("bus", "substation")
+    assert required.columns_for("bus") == include("name", "substation")
+    assert required.columns_for("line") == include("name")
+
+
+def _loads(projection: list[str] | dict[str, int] | None, column: str) -> bool:
+    """Return whether a projection of ``resolve_projection`` loads a column."""
+    if projection is None:
+        return True
+    return column in projection if isinstance(projection, list) else column not in projection
+
+
+def test_with_required_survives_merge():
+    required = LoadSpec(default_columns=include("name")).with_required("bus", "substation")
+    for other in (
+        LoadSpec(default_columns=include("geo")),
+        LoadSpec(default_columns=exclude("substation")),
+        LoadSpec(columns={"bus": exclude("substation", "geo")}),
+    ):
+        assert _loads(resolve_projection(required.merge(other), "bus"), "substation")
+        assert _loads(resolve_projection(other.merge(required), "bus"), "substation")
+
+
 def test_spec_is_immutable():
     spec = LoadSpec()
     with pytest.raises(pydantic.ValidationError):
