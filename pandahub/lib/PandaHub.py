@@ -1025,7 +1025,13 @@ class PandaHub:
         net_id : int | str
             Network id.
         node_filter : dict | None, optional
-            MongoDB query selecting the nodes of the subnet.
+            MongoDB query selecting the nodes of the subnet. ``{}`` loads the complete
+            network (full-net mode): branches, switches, node elements and the tables
+            sharing their index are then queried without ``$in`` lists of all loaded
+            indices, which exceed MongoDB's 16 MB command limit for large networks.
+            Unlike the node-filtered path, this also loads elements referring to
+            missing nodes. Switches at a branch end are kept only if their branch is
+            loaded, as in the node-filtered path.
         line_filter : dict | None, optional
             MongoDB query selecting the lines, instead of the lines connected to the nodes.
         include_results : bool, optional
@@ -1111,6 +1117,7 @@ class PandaHub:
         if node_filter is not None:
             load(node_name, node_filter)
         nodes = net[node_name].index.tolist()
+        full_net = node_filter == {}
         if isinstance(add_edge_branches, bool):
             add_edge_branches = branch_tables if add_edge_branches else []
         elif not isinstance(add_edge_branches, list):
@@ -1128,6 +1135,9 @@ class PandaHub:
         for branch_name, node_cols in zip(branch_tables, branch_node_cols, strict=False):
             if branch_name == "line" and line_filter is not None:
                 branch_filter = line_filter
+            elif full_net:
+                # all branches and switches, see keep_switches_with_branch below
+                branch_filter = None
             else:
                 operator = "$or" if branch_name in add_edge_branches else "$and"
                 # Add branch elements connected to at least one node
@@ -1144,7 +1154,10 @@ class PandaHub:
             branch_nodes_outside = list(map(int, branch_nodes - set(nodes)))
             load(node_name, {"index": {"$in": branch_nodes_outside}})
             nodes = net[node_name].index.tolist()
-        if switch is not None:
+        if switch is not None and full_net:
+            # all switches were loaded: drop those at the end of a branch that isn't
+            keep_switches_with_branch(net, switch)
+        elif switch is not None:
             # the switches at the ends of the loaded branches
             branch_filter = branch_switch_filter(switch, net)
             if branch_filter is not None:
@@ -1152,7 +1165,7 @@ class PandaHub:
         # add all node elements that are connected to buses within the network
         for element in node_elements:
             if load_spec.loads_table(element):
-                load(element, {node_name: {"$in": nodes}}, (node_name,))
+                load(element, None if full_net else {node_name: {"$in": nodes}}, (node_name,))
         # Add elements for which the user has provided a filter function
         for element, filter_func in additional_filters.items():
             if load_spec.loads_table(element):
@@ -1171,8 +1184,15 @@ class PandaHub:
                     break
             else:
                 # all other tables (e.g. std_types) are loaded without filter
+                element = None
                 element_filter = None
-            load(table_name, element_filter)
+            if full_net and element is not None:
+                # no $in list of all indices: load all rows, keep those of loaded elements
+                load(table_name, None)
+                if table_name in net and element in net:
+                    net[table_name] = net[table_name][net[table_name].index.isin(net[element].index)]
+            else:
+                load(table_name, element_filter)
         self.deserialize_and_update_data(net, meta)
         self._set_component_list(net, meta)
         if return_edge_branch_nodes:
@@ -3666,6 +3686,30 @@ def get_nodes_from_switches(switch: SwitchSchema, net: PandaNet, _table: str, _n
     switches = net[switch.table]
     node_to_node = switches[switch.type_column] == switch.node_type
     return [switches[switch.node_column].to_numpy(), switches.loc[node_to_node, switch.element_column].to_numpy()]
+
+
+def keep_switches_with_branch(net: PandaNet, switch: SwitchSchema) -> None:
+    """Drop the switches at a branch end whose branch is not in ``net``.
+
+    Such a switch connects nothing. The node-filtered ``get_subnet`` path never loads
+    one (switches at a branch end are loaded by their branch); full-net mode loads
+    all switches and applies the same rule afterwards.
+
+    Parameters
+    ----------
+    net : PandaNet
+        Network with the loaded branches and switches, changed in place.
+    switch : SwitchSchema
+        Switch schema of the sector.
+    """
+    if switch.table not in net or net[switch.table].empty:
+        return
+    switches = net[switch.table]
+    dangling = pd.Series(data=False, index=switches.index)
+    for switch_type, table in switch.branch_types.items():
+        branch_index = net[table].index if table in net else []
+        dangling |= (switches[switch.type_column] == switch_type) & ~switches[switch.element_column].isin(branch_index)
+    net[switch.table] = switches[~dangling]
 
 
 def switch_filter(bus_filter: dict) -> dict:
