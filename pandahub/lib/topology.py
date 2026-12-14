@@ -7,6 +7,10 @@ depends on the sector, so it is the same for a full network and any subnet.
 Power has a fixed schema. Pipe networks derive theirs from the pandapipes component
 classes (``pipe_topology``): branch components become branches, node element
 components become node elements.
+
+``SwitchSchema`` describes the switching elements of a sector (power switches,
+pandapipes valves): they sit at a node and connect it either to another node or to
+the end of a branch, depending on their type column.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -16,12 +20,53 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import pandapipes as pps
+from pandapipes.component_models import Valve
 from pandapipes.component_models.abstract_models import BranchComponent, Component, NodeElementComponent
 
 if TYPE_CHECKING:
     from pandahub.lib.PandaHub import PandaNet
 
 ComponentClass = type[Component]
+
+
+@dataclass(frozen=True)
+class SwitchSchema:
+    """Switching elements of a sector: power switches, pandapipes valves.
+
+    A switch sits at the node in ``node_column``. Its ``element`` is another node if
+    its type (``type_column``) is ``node_type``, otherwise the index of a branch, whose
+    table follows from the type (``branch_types``).
+
+    Attributes
+    ----------
+    table : str
+        Table of the switches, e.g. ``"switch"``.
+    node_column : str
+        Column of the node the switch sits at, e.g. ``"bus"``.
+    node_type : str
+        Type of switches between two nodes, e.g. ``"b"``.
+    branch_types : Mapping[str, str]
+        Types of switches at a branch end and the branch table they refer to, e.g.
+        ``{"l": "line"}``.
+    conducting_column : str
+        Column that is True if the switch conducts, e.g. ``"closed"``.
+    element_column : str
+        Column of the other node or the branch, ``"element"`` by default.
+    type_column : str
+        Column of the type, ``"et"`` by default.
+    """
+
+    table: str
+    node_column: str
+    node_type: str
+    branch_types: Mapping[str, str]
+    conducting_column: str
+    element_column: str = "element"
+    type_column: str = "et"
+
+    def __post_init__(self) -> None:
+        """Freeze ``branch_types`` so a schema can be shared, e.g. as a constant."""
+        object.__setattr__(self, "branch_types", MappingProxyType(dict(self.branch_types)))
 
 
 @dataclass(frozen=True)
@@ -37,11 +82,15 @@ class TopologySchema:
         their nodes, e.g. ``{"line": ("from_bus", "to_bus")}``.
     node_elements : tuple[str, ...]
         Tables of elements connected to one node by the ``node`` column.
+    switch : SwitchSchema | None
+        The switching elements, also listed in ``branches``; None if the sector has
+        none.
     """
 
     node: str
     branches: Mapping[str, tuple[str, ...]]
     node_elements: tuple[str, ...] = ()
+    switch: SwitchSchema | None = None
 
     def __post_init__(self) -> None:
         """Freeze ``branches`` so a schema can be shared, e.g. as a constant."""
@@ -75,7 +124,9 @@ class TopologySchema:
 
         A component replaces the entry of its table (or adds one): a branch component
         becomes a branch with its ``from_to_node_cols``, a node element component a node
-        element. Other components leave the schema unchanged.
+        element. Other components leave the schema unchanged. A pandapipes ``Valve``
+        (or a subclass) also becomes the ``switch`` (``VALVE_SWITCH``), as long as no
+        other switch is set.
 
         Parameters
         ----------
@@ -89,8 +140,11 @@ class TopologySchema:
         """
         branches = dict(self.branches)
         node_elements = list(self.node_elements)
+        switch = self.switch
         for component in components:
             table = component.table_name()
+            if issubclass(component, Valve) and switch is None:
+                switch = VALVE_SWITCH
             if issubclass(component, BranchComponent):
                 branches[table] = tuple(component.from_to_node_cols())
                 if table in node_elements:
@@ -99,8 +153,17 @@ class TopologySchema:
                 branches.pop(table, None)
                 if table not in node_elements:
                     node_elements.append(table)
-        return TopologySchema(self.node, branches, tuple(node_elements))
+        return TopologySchema(self.node, branches, tuple(node_elements), switch)
 
+
+VALVE_SWITCH = SwitchSchema(
+    table="valve",
+    node_column="junction",
+    node_type="ju",
+    branch_types={"pi": "pipe"},
+    conducting_column="opened",
+)
+"""Switch schema of pandapipes valves."""
 
 POWER_TOPOLOGY = TopologySchema(
     node="bus",
@@ -122,6 +185,13 @@ POWER_TOPOLOGY = TopologySchema(
         "ward",
         "motor",
         "storage",
+    ),
+    switch=SwitchSchema(
+        table="switch",
+        node_column="bus",
+        node_type="b",
+        branch_types={"l": "line", "t": "trafo", "t3": "trafo3w"},
+        conducting_column="closed",
     ),
 )
 """Topology of power networks."""

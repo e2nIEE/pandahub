@@ -1,5 +1,23 @@
 # Change Log
 
+## 0.5.24
+🛠 Improvements
+* add `SwitchSchema` and `TopologySchema.switch`: the switching elements of a sector as data (table, the node they sit at, the type of node-to-node switches, the branch table per type, the conducting column). Set in `POWER_TOPOLOGY`; pipe topologies get `VALVE_SWITCH` when a pandapipes `Valve` is among the components
+* `get_subnet` handles switches through `TopologySchema.switch`, the same way for power switches and pandapipes valves: node-to-node switches are loaded with the subnet's nodes and bring their other node, switches at a branch end are loaded with their branch. New module functions `node_switch_filter`, `branch_switch_filter`, `get_nodes_from_switches` and `keep_switches_with_branch` take a `SwitchSchema`
+* full-net mode: `get_subnet(node_filter={})` loads the complete network without `$in` lists of all loaded indices, which exceed MongoDB's 16 MB command limit for large networks; branches, switches, node elements and the tables sharing their index (e.g. `res_bus`) are queried without them, see [LOADSPEC.md](LOADSPEC.md#subnets)
+* add `LoadSpec.with_required(table, *columns)`: a copy in which a table loads these columns whatever its selection says; unlike `required` of `resolve_projection`, it is part of the spec and survives `merge`
+
+⚠️ Behaviour changes
+* `get_subnet(node_filter={})` (full-net mode, see above) also loads elements referring to missing nodes, and keeps switches at a branch end only if their branch is loaded. Otherwise it returns the same as a node filter selecting all nodes
+* `get_network` loads the node columns of branches and node elements and the switch type (`et`) with every spec, like `get_subnet`, so the same spec loads the same columns with both. Changes the result only for specs including columns (`include`)
+* pipe networks loaded with `get_network` / `get_subnet` have the (empty) table of every component of the sector, also of components from a `pipe_components` override whose table pandapipes' empty network lacks, and the `component_list` lists all of them; before, such a table was missing if it had no rows. No change for the public pandapipes components, whose tables are in every empty network
+
+⚠️ Deprecations
+* the power-only module functions `switch_filter`, `filter_switch_for_element` and `get_nodes_from_switch`: use `node_switch_filter`, `branch_switch_filter` and `get_nodes_from_switches` with `POWER_TOPOLOGY.switch`
+
+🐛 Bug Fixes
+* pipe subnets: valves at a pipe (`et == "pi"`) were matched by their `element` (a pipe index) against the subnet's junction indices, and that pipe index was then loaded as a junction. Now only node-to-node valves (`et == "ju"`) are matched against the junctions; pipe valves are loaded with their pipe
+
 ## 0.5.23
 🛠 Improvements
 * add `LoadSpec.with_skip_tables` to derive a spec that also skips some tables

@@ -58,7 +58,8 @@ Things to know:
 - **`include` loads nothing else, `exclude` loads every field that isn't listed**
 - **Some columns are always loaded:** `index` and `net_id`, which pandahub needs to build the DataFrame.
   `q_max_characteristic` and `q_min_characteristic` are deserialized together, so they are always included or
-  excluded together.
+  excluded together. `get_network` and `get_subnet` also always load the node columns of branches and node elements
+  (e.g. `from_bus` / `to_bus`, `bus`) and the type of the switches (`et`).
 - **Left-out columns are simply missing from the DataFrame.** `df["col"]` raises a `KeyError`, and checks like
   `if "col" in df.columns` silently take the other branch. Make sure the code using the net doesn't need them.
 
@@ -68,6 +69,9 @@ Specs are immutable. To derive one, use:
 
 - `spec.with_columns(line=ALL)`: a copy with the column selection of some tables replaced.
 - `spec.with_skip_tables("area", "planning*")`: a copy that also skips these tables (names or `fnmatch` patterns).
+- `spec.with_required("bus", "substation")`: a copy in which a table loads these columns whatever its selection says
+  (an include gets them, an exclude no longer leaves them out). For columns the code using a net always needs; unlike
+  passing them as `required` to `resolve_projection`, they are part of the spec and survive `merge`.
 - `spec.merge(other)`: a spec that loads everything either of the two loads. Useful when two consumers of the same
   net each describe what they need. Tables: union of `tables`, intersection of `skip_tables`, results if either
   loads them. Columns per table: `ALL` wins; two includes are united; two excludes keep only the names both
@@ -113,7 +117,8 @@ exception: the tables that make up the subnet are always loaded.
   Node elements (loads, generators, ...) and all other tables follow the spec. So a spec whose `tables` lists only
   `{"area"}` loads a subnet without loads or generators.
 - **Columns:** the spec's selection applies to every table. The columns `get_subnet` reads itself are always loaded:
-  the node columns of branches and node elements (e.g. `from_bus` / `to_bus`, `bus`) and `et` of the switches.
+  the node columns of branches and node elements (e.g. `from_bus` / `to_bus`, `bus`) and `et` of the switches, as
+  with `get_network`.
 - **Same tables for `get_network`:** `ph.topology_schema(sector).tables` returns the node, branch and node element
   tables of a sector (see [Topology](#topology)). Add them to `tables` to load the same tables with `get_network` as
   with `get_subnet`:
@@ -125,9 +130,13 @@ subnet = ph.get_subnet(0, node_filter={"vn_kv": 20}, load_spec=spec)
 net = ph.get_network(0, load_spec=spec)
 ```
 
-The columns can still differ: `get_network` loads exactly the selected columns and doesn't add the node columns. In
-this example, `net.line` has no `from_bus` / `to_bus`, `subnet.line` has them. List them in the spec if the code using
-the net needs them (`TopologySchema.node_columns(table)`).
+Both load the same columns, too: `get_network` also adds the node columns, so `net.line` and `subnet.line` both have
+`from_bus` / `to_bus` besides `name` and `geo`.
+
+**`node_filter={}`** loads the complete network (full-net mode): branches, switches, node elements and the tables sharing
+their index are queried without `$in` lists of all loaded indices, which exceed MongoDB's 16 MB command limit for large
+networks. It returns the same as a node filter selecting all nodes, except that elements referring to missing nodes are
+loaded too. In both, a switch at a branch end is only loaded with its branch.
 
 ## Topology
 
@@ -147,8 +156,9 @@ schema.tables                  # node, branch and node element tables
 - **Pipe sectors:** derived from the pandapipes component classes of `ph.pipe_components(sector)`: branch components
   become branches (`from_to_node_cols`), node element components node elements. By default these are the components
   pandapipes registers in an empty network (`public_pipe_components()`).
-- `get_subnet` takes its tables from the schema, and `get_network` / `get_subnet` set the `component_list` of a loaded
-  pipe network to the components whose table is in the network.
+- `get_subnet` takes its tables from the schema. `get_network` / `get_subnet` create the empty table of every component of
+  the sector that has no rows (with the component's dtypes) and set the `component_list` of a loaded pipe network to
+  all of them.
 
 **Custom components:** override `pipe_components` in a `PandaHub` subclass. Return the complete list: a subclass with
 the same table name replaces the public component (e.g. a custom pressure control for `press_control`), a component

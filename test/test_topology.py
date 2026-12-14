@@ -3,7 +3,15 @@ import pandapipes.networks as nw_pps
 import pytest
 from pandapipes.component_models import ExtGrid, Junction, Pipe, PressureControlComponent, Sink, Valve
 
-from pandahub import POWER_TOPOLOGY, TopologySchema, pipe_topology, public_pipe_components, set_component_list
+from pandahub import (
+    POWER_TOPOLOGY,
+    VALVE_SWITCH,
+    SwitchSchema,
+    TopologySchema,
+    pipe_topology,
+    public_pipe_components,
+    set_component_list,
+)
 from pandahub.lib.topology import merge_components, stored_components_in_use
 from test.custom_components import CustomPressControl, CustomSink
 
@@ -23,6 +31,36 @@ def test_power_topology():
 def test_schema_is_immutable():
     with pytest.raises(TypeError):
         POWER_TOPOLOGY.branches["impedance"] = ("from_bus", "to_bus")
+
+
+def test_power_switch_schema():
+    switch = POWER_TOPOLOGY.switch
+    assert switch.table == "switch"
+    assert switch.table in POWER_TOPOLOGY.branches
+    assert (switch.node_column, switch.node_type, switch.conducting_column) == ("bus", "b", "closed")
+    assert dict(switch.branch_types) == {"l": "line", "t": "trafo", "t3": "trafo3w"}
+    assert set(switch.branch_types.values()) <= set(POWER_TOPOLOGY.branches)
+    with pytest.raises(TypeError):
+        switch.branch_types["i"] = "impedance"
+
+
+def test_valve_switch_schema():
+    schema = pipe_topology(public_pipe_components())
+    assert schema.switch == VALVE_SWITCH
+    assert (VALVE_SWITCH.table, VALVE_SWITCH.node_column, VALVE_SWITCH.node_type) == ("valve", "junction", "ju")
+    assert dict(VALVE_SWITCH.branch_types) == {"pi": "pipe"}
+    # True conducts, as for power switches
+    assert VALVE_SWITCH.conducting_column == "opened"
+
+
+def test_switch_follows_the_valve_component():
+    assert pipe_topology([Junction, Pipe, Sink]).switch is None
+    assert pipe_topology([Junction, Pipe, Sink]).with_components([Valve]).switch == VALVE_SWITCH
+    # kept when other components are added
+    assert pipe_topology(public_pipe_components()).with_components([CustomSink]).switch == VALVE_SWITCH
+    # a switch already set wins
+    other = SwitchSchema("valve", "junction", "j2j", {"pi": "pipe"}, "opened")
+    assert TopologySchema("junction", {}, switch=other).with_components([Valve]).switch == other
 
 
 def test_public_pipe_components_are_those_of_an_empty_network():
@@ -138,6 +176,25 @@ def test_pipe_components_override(ph, custom_table_net_id, monkeypatch):
         assert CustomPressControl in net.component_list
         assert PressureControlComponent not in net.component_list
         assert CustomSink in net.component_list
+
+
+def test_components_without_rows_get_their_empty_table(ph, gas_net_id, monkeypatch):
+    """A component of the sector without rows gets its empty table and is listed."""
+    components = merge_components(public_pipe_components(), [CustomSink])
+    monkeypatch.setattr(ph, "pipe_components", lambda sector: components)  # noqa: ARG005
+
+    subnet = ph.get_subnet(gas_net_id, node_filter=_some_junctions(ph, gas_net_id))
+    full = ph.get_network(gas_net_id)
+    for net in (subnet, full):
+        assert net.custom_sink.empty
+        assert list(net.custom_sink.columns) == list(pps.create_empty_network().sink.columns)
+        assert CustomSink in net.component_list
+        assert set(net.component_list) == set(components)
+
+    # a network loaded with the empty table can be written again
+    ph.write_network_to_db(full, "gas_net_with_empty_custom_table", sector="gas", overwrite=True)
+    reloaded = ph.get_network(ph._get_net_id_from_name("gas_net_with_empty_custom_table", ph._get_project_database()))
+    assert reloaded.custom_sink.empty
 
 
 def test_without_override_a_custom_table_is_no_topology(ph, custom_table_net_id):

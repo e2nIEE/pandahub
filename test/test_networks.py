@@ -621,3 +621,16 @@ def test_get_subnet_ignore_elements_keeps_node_elements(ph, oberrhein_net_id):
     """As before, ignore_elements doesn't apply to node elements."""
     subnet = ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, ignore_elements=["ext_grid", "std_types"])
     assert not subnet.ext_grid.empty
+
+
+def test_get_network_loads_the_node_columns(ph, oberrhein_net_id):
+    """get_network loads the node columns and the switch type like get_subnet, also with an include spec."""
+    spec = LoadSpec(tables=frozenset({"bus", "line", "switch", "load"}), default_columns=include("name"))
+    net = ph.get_network(oberrhein_net_id, load_spec=spec)
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter={}, load_spec=spec)
+    assert {"from_bus", "to_bus", "name"} <= set(net.line.columns)
+    assert {"bus", "element", "et", "name"} <= set(net.switch.columns)
+    assert {"bus", "name"} <= set(net.load.columns)
+    for table in ("bus", "line", "switch", "load"):
+        assert set(net[table].columns) == set(subnet[table].columns), table
+
