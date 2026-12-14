@@ -3737,12 +3737,28 @@ def keep_switches_with_branch(net: PandaNet, switch: SwitchSchema) -> None:
 
 
 def switch_filter(bus_filter: dict) -> dict:
-    """Return a MongoDB filter that restricts bus switches to the given bus filter."""
+    """Return a MongoDB filter that restricts bus switches to the given bus filter.
+
+    Deprecated: use ``node_switch_filter(POWER_TOPOLOGY.switch, bus_filter)``.
+    """
+    warnings.warn(
+        "switch_filter is deprecated, use node_switch_filter(POWER_TOPOLOGY.switch, ...)",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     return node_switch_filter(POWER_TOPOLOGY.switch, bus_filter)
 
 
 def filter_switch_for_element(net) -> dict:
-    """Return a MongoDB filter that matches switches connected to lines/trafos present in net."""
+    """Return a MongoDB filter that matches switches connected to lines/trafos present in net.
+
+    Deprecated: use ``branch_switch_filter(POWER_TOPOLOGY.switch, net)``.
+    """
+    warnings.warn(
+        "filter_switch_for_element is deprecated, use branch_switch_filter(POWER_TOPOLOGY.switch, ...)",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     return branch_switch_filter(POWER_TOPOLOGY.switch, net)
 
 
@@ -3889,7 +3905,15 @@ def get_nodes_from_element(ntw, element: str, nd_cols) -> list:
 
 
 def get_nodes_from_switch(ntw, _, _nd_cols) -> list:
-    """Return bus and connected-element node lists from the switch table."""
+    """Return bus and connected-element node lists from the switch table.
+
+    Deprecated: use ``get_nodes_from_switches(POWER_TOPOLOGY.switch, ...)``.
+    """
+    warnings.warn(
+        "get_nodes_from_switch is deprecated, use get_nodes_from_switches(POWER_TOPOLOGY.switch, ...)",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     return get_nodes_from_switches(POWER_TOPOLOGY.switch, ntw, "switch", ())
 
 

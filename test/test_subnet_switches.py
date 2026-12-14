@@ -12,7 +12,15 @@ import pandapower.networks as nw_pp
 import pandas as pd
 import pytest
 
-from pandahub import PandaHub
+from pandahub import POWER_TOPOLOGY, PandaHub
+from pandahub.lib.PandaHub import (
+    branch_switch_filter,
+    filter_switch_for_element,
+    get_nodes_from_switch,
+    get_nodes_from_switches,
+    node_switch_filter,
+    switch_filter,
+)
 
 SUBNET_NODES = {"index": {"$in": [0, 1]}}
 ALL_NODES = {"index": {"$exists": True}}
@@ -153,3 +161,17 @@ def test_full_net_drops_valves_without_pipe(ph: PandaHub, dangling_valve_net_id:
 
     assert sorted(full.valve.index) == [2]
     _assert_same_tables(full, filtered)
+
+
+def test_power_switch_functions_are_deprecated() -> None:
+    """The power-only switch functions warn and return the same as the generic ones."""
+    switch = POWER_TOPOLOGY.switch
+    net = nw_pp.mv_oberrhein()
+    with pytest.warns(DeprecationWarning, match="switch_filter"):
+        assert switch_filter({"bus": 1}) == node_switch_filter(switch, {"bus": 1})
+    with pytest.warns(DeprecationWarning, match="filter_switch_for_element"):
+        assert filter_switch_for_element(net) == branch_switch_filter(switch, net)
+    with pytest.warns(DeprecationWarning, match="get_nodes_from_switch"):
+        old = get_nodes_from_switch(net, "switch", ())
+    new = get_nodes_from_switches(switch, net, "switch", ())
+    assert [list(nodes) for nodes in old] == [list(nodes) for nodes in new]
