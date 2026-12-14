@@ -14,6 +14,8 @@ from pandahub.lib.PandaHub import (
 )
 from pandahub.lib.topology import (
     POWER_TOPOLOGY,
+    VALVE_SWITCH,
+    SwitchSchema,
     TopologySchema,
     pipe_topology,
     public_pipe_components,
@@ -23,6 +25,7 @@ from pandahub.lib.topology import (
 __all__ = [
     "ALL",
     "POWER_TOPOLOGY",
+    "VALVE_SWITCH",
     "Columns",
     "LoadSpec",
     "PandaHub",
@@ -32,6 +35,7 @@ __all__ = [
     "PandaPowerNet",
     "ProjectID",
     "SettingsValue",
+    "SwitchSchema",
     "TopologySchema",
     "exclude",
     "include",
