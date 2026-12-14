@@ -1,5 +1,13 @@
 # Change Log
 
+## Unreleased
+🛠 Improvements
+* add `SwitchSchema` and `TopologySchema.switch`: the switching elements of a sector as data (table, the node they sit at, the type of node-to-node switches, the branch table per type, the conducting column). Set in `POWER_TOPOLOGY`; pipe topologies get `VALVE_SWITCH` when a pandapipes `Valve` is among the components
+* `get_subnet` handles switches through `TopologySchema.switch`, the same way for power switches and pandapipes valves; the module functions `node_switch_filter`, `branch_switch_filter` and `get_nodes_from_switches` take a `SwitchSchema` (`switch_filter`, `filter_switch_for_element` and `get_nodes_from_switch` remain for power)
+
+🐛 Bug Fixes
+* pipe subnets: valves at a pipe (`et == "pi"`) were matched by their `element` (a pipe index) against the junction indices of the subnet, and that pipe index was then loaded as a junction. Now only node-to-node valves (`et == "ju"`) are loaded with the subnet's junctions (and bring their other junction); pipe valves are loaded with their pipe
+
 ## 0.5.23
 🛠 Improvements
 * add `LoadSpec.with_skip_tables` to derive a spec that also skips some tables

@@ -7,7 +7,7 @@ import logging
 import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
-from functools import reduce, wraps
+from functools import partial, reduce, wraps
 from inspect import _empty, signature
 from itertools import chain
 from operator import getitem
@@ -51,6 +51,7 @@ from pandahub.lib.settings import pandahub_settings as ph_settings
 from pandahub.lib.topology import (
     POWER_TOPOLOGY,
     ComponentClass,
+    SwitchSchema,
     TopologySchema,
     merge_components,
     pipe_topology,
@@ -1089,6 +1090,7 @@ class PandaHub:
             get_nodes_func,
             node_elements,
         ) = self._get_subnet_filter_data(filtered_elements, net, meta)
+        switch = self._net_topology(meta).switch
         if load_spec is None:
             # ignore_elements never applied to the node elements
             load_spec = LoadSpec(
@@ -1132,7 +1134,7 @@ class PandaHub:
                 branch_filter = {operator: [{b: {"$in": nodes}} for b in node_cols]}
                 if branch_name in special_filters:
                     branch_filter = special_filters[branch_name](branch_filter)
-            switch_columns = SWITCH_COLUMNS if branch_name in SWITCH_TABLES else ()
+            switch_columns = (switch.type_column,) if switch is not None and branch_name == switch.table else ()
             load(branch_name, branch_filter, (*node_cols, *switch_columns))
             get_nd_func = get_nodes_func[branch_name]
             branch_nodes.update(set(chain.from_iterable(get_nd_func(net, branch_name, node_cols))))
@@ -1142,8 +1144,11 @@ class PandaHub:
             branch_nodes_outside = list(map(int, branch_nodes - set(nodes)))
             load(node_name, {"index": {"$in": branch_nodes_outside}})
             nodes = net[node_name].index.tolist()
-        if is_power:
-            load("switch", filter_switch_for_element(net), ("bus", "element", *SWITCH_COLUMNS))
+        if switch is not None:
+            # the switches at the ends of the loaded branches
+            branch_filter = branch_switch_filter(switch, net)
+            if branch_filter is not None:
+                load(switch.table, branch_filter, (switch.node_column, switch.element_column, switch.type_column))
         # add all node elements that are connected to buses within the network
         for element in node_elements:
             if load_spec.loads_table(element):
@@ -3595,30 +3600,82 @@ class PandaHub:
         return self.get_net_collections(db, with_areas)
 
 
+def node_switch_filter(switch: SwitchSchema, node_filter: dict) -> dict:
+    """Return a MongoDB filter restricting ``node_filter`` to switches between two nodes.
+
+    Only for them ``element`` is a node index; for switches at a branch end it is a
+    branch index, which must not be matched against node indices.
+
+    Parameters
+    ----------
+    switch : SwitchSchema
+        Switch schema of the sector.
+    node_filter : dict
+        Filter of the switches by their node columns.
+
+    Returns
+    -------
+    dict
+        ``node_filter`` and the node-to-node type.
+    """
+    return {"$and": [{switch.type_column: switch.node_type}, node_filter]}
+
+
+def branch_switch_filter(switch: SwitchSchema, net: PandaNet) -> dict | None:
+    """Return a MongoDB filter matching the switches at the ends of the branches in ``net``.
+
+    Parameters
+    ----------
+    switch : SwitchSchema
+        Switch schema of the sector.
+    net : PandaNet
+        Network with the loaded branches.
+
+    Returns
+    -------
+    dict | None
+        The filter, or None if ``net`` has none of the branch tables.
+    """
+    conditions = [
+        {switch.type_column: switch_type, switch.element_column: {"$in": net[table].index.tolist()}}
+        for switch_type, table in switch.branch_types.items()
+        if table in net
+    ]
+    return {"$or": conditions} if conditions else None
+
+
+def get_nodes_from_switches(switch: SwitchSchema, net: PandaNet, _table: str, _node_cols: Iterable[str]) -> list:
+    """Return the nodes of the loaded switches: their node and the other node of node-to-node switches.
+
+    Parameters
+    ----------
+    switch : SwitchSchema
+        Switch schema of the sector.
+    net : PandaNet
+        Network with the loaded switches.
+    _table, _node_cols
+        Unused, for the signature of the node getters of ``get_subnet``.
+
+    Returns
+    -------
+    list
+        Node indices of the switches and of the other end of node-to-node switches.
+    """
+    if switch.table not in net or net[switch.table].empty:
+        return [[], []]
+    switches = net[switch.table]
+    node_to_node = switches[switch.type_column] == switch.node_type
+    return [switches[switch.node_column].to_numpy(), switches.loc[node_to_node, switch.element_column].to_numpy()]
+
+
 def switch_filter(bus_filter: dict) -> dict:
     """Return a MongoDB filter that restricts bus switches to the given bus filter."""
-    return {
-        "$and": [
-            {"et": "b"},
-            bus_filter,
-        ]
-    }
+    return node_switch_filter(POWER_TOPOLOGY.switch, bus_filter)
 
 
 def filter_switch_for_element(net) -> dict:
     """Return a MongoDB filter that matches switches connected to lines/trafos present in net."""
-    return {
-        "$or": [
-            {"$and": [{"et": "t"}, {"element": {"$in": net.trafo.index.tolist()}}]},
-            {"$and": [{"et": "l"}, {"element": {"$in": net.line.index.tolist()}}]},
-            {
-                "$and": [
-                    {"et": "t3"},
-                    {"element": {"$in": net.trafo3w.index.tolist()}},
-                ]
-            },
-        ]
-    }
+    return branch_switch_filter(POWER_TOPOLOGY.switch, net)
 
 
 def _positional_options(function: str, names: tuple[str, ...], args: tuple) -> dict:
@@ -3765,7 +3822,7 @@ def get_nodes_from_element(ntw, element: str, nd_cols) -> list:
 
 def get_nodes_from_switch(ntw, _, _nd_cols) -> list:
     """Return bus and connected-element node lists from the switch table."""
-    return [ntw.switch.bus.to_numpy(), ntw.switch.loc[ntw.switch.et == "b", "element"].to_numpy()]
+    return get_nodes_from_switches(POWER_TOPOLOGY.switch, ntw, "switch", ())
 
 
 # pipe components only known from a stored component_list, warned about once
@@ -3782,7 +3839,7 @@ def _subnet_filter_data(schema: TopologySchema, filtered_elements: set, *, is_po
     filtered_elements : set
         Tables loaded with their own filter; the topology tables are added to it.
     is_power : bool
-        Whether switches are power switches (filtered by ``et``).
+        Whether the network is a power network (``impedance`` is skipped).
 
     Returns
     -------
@@ -3794,9 +3851,10 @@ def _subnet_filter_data(schema: TopologySchema, filtered_elements: set, *, is_po
     get_nodes_func = dict.fromkeys(branch_tables, get_nodes_from_element)
     special_filters = {}
     filtered_elements |= schema.tables
+    if schema.switch is not None:
+        special_filters[schema.switch.table] = partial(node_switch_filter, schema.switch)
+        get_nodes_func[schema.switch.table] = partial(get_nodes_from_switches, schema.switch)
     if is_power:
-        special_filters["switch"] = switch_filter
-        get_nodes_func["switch"] = get_nodes_from_switch
         # skipped by the other-tables loop but loaded by no other loop (open: add it as a branch)
         filtered_elements.add("impedance")
     return (
