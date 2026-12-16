@@ -610,6 +610,30 @@ def test_get_subnet_load_spec_columns(ph, oberrhein_net_id):
     assert len(subnet.bus) == len(ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes).bus)
 
 
+def test_get_subnet_applies_the_callers_needs(ph, oberrhein_net_id):
+    """A needed table is loaded despite the base's tables, needed columns despite its selection."""
+    mv_nodes = {"vn_kv": 20}
+    spec = LoadSpec(tables=frozenset(), default_columns=include("name")).require(
+        {"load": include("p_mw"), "line": include("length_km")}, tables={"load"}
+    )
+    subnet = ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes, load_spec=spec)
+
+    assert set(subnet.load.columns) == {"name", "bus", "p_mw"}
+    assert set(subnet.line.columns) == {"name", "from_bus", "to_bus", "length_km"}
+    # not needed, not in the base's tables
+    assert subnet.sgen.empty
+    assert not ph.get_subnet(oberrhein_net_id, node_filter=mv_nodes).sgen.empty
+
+
+def test_get_subnet_additional_edge_filters_is_deprecated(ph, oberrhein_net_id):
+    with pytest.warns(DeprecationWarning, match="additional_edge_filters"):
+        ph.get_subnet(
+            oberrhein_net_id,
+            node_filter=HV_NODES,
+            additional_edge_filters={"impedance": (("from_bus", "to_bus"), True, None, None)},
+        )
+
+
 def test_get_subnet_rejects_spec_with_old_options(ph, oberrhein_net_id):
     with pytest.raises(ValueError, match="not both"):
         ph.get_subnet(oberrhein_net_id, node_filter=HV_NODES, include_results=False, load_spec=LoadSpec())

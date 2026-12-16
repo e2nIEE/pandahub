@@ -59,7 +59,7 @@ Things to know:
 - **Some columns are always loaded:** `index` and `net_id`, which pandahub needs to build the DataFrame.
   `q_max_characteristic` and `q_min_characteristic` are deserialized together, so they are always included or
   excluded together. `get_network` and `get_subnet` also always load the node columns of branches and node elements
-  (e.g. `from_bus` / `to_bus`, `bus`) and the type of the switches (`et`).
+  (e.g. `from_bus` / `to_bus`, `bus`) and the type of the switches (`et`): they add them as [needs](#needs).
 - **Left-out columns are simply missing from the DataFrame.** `df["col"]` raises a `KeyError`, and checks like
   `if "col" in df.columns` silently take the other branch. Make sure the code using the net doesn't need them.
 
@@ -69,20 +69,35 @@ Specs are immutable. To derive one, use:
 
 - `spec.with_columns(line=ALL)`: a copy with the column selection of some tables replaced.
 - `spec.with_skip_tables("area", "planning*")`: a copy that also skips these tables (names or `fnmatch` patterns).
-- `spec.with_required("bus", "substation")`: a copy in which a table loads these columns whatever its selection says
-  (an include gets them, an exclude no longer leaves them out). For columns the code using a net always needs; unlike
-  passing them as `required` to `resolve_projection`, they are part of the spec and survive `merge`.
-- `spec.merge(other)`: a spec that loads everything either of the two loads. Useful when two consumers of the same
-  net each describe what they need. Tables: union of `tables`, intersection of `skip_tables`, results if either
-  loads them. Columns per table: `ALL` wins; two includes are united; two excludes keep only the names both
-  exclude; include + exclude keeps the exclude, minus the names the include needs.
+- `spec.require(needs, tables=...)`: a copy with more needs, see [Needs](#needs).
+- `spec.without_tables("area")`: a copy that doesn't load these tables, also if they are needed. For splitting one load
+  into several queries (e.g. a table whose rows another query selects); their column selections stay.
+
+## Needs
+
+The fields above are the spec's **base**: what the caller wants. Code taking part in a load (the loader itself, code
+processing the loaded net) adds what it reads as **needs**; a load reads the base plus the needs.
+
+| Field           | Meaning                                                                                              |
+|-----------------|------------------------------------------------------------------------------------------------------|
+| `needed_tables` | Tables loaded whatever `tables`, `skip_tables` and `results` say.                                     |
+| `needs`         | Per table, columns loaded whatever the table's selection says, if the table is loaded: `include(...)` or `ALL`, never `exclude`. They don't load a table by themselves. |
 
 ```python
-power_flow = LoadSpec(default_columns=exclude("geo", "substation_geo"))
-map_view = LoadSpec(tables=frozenset({"bus", "line"}), default_columns=include("geo", "name"))
-both = power_flow.merge(map_view)
-# all tables (power_flow loads all), all columns except substation_geo (map_view needs geo)
+analysis = LoadSpec(default_columns=exclude("geo", "substation_geo"))
+spec = analysis.require({"line": include("geo"), "bus": include("vn_kv")}, tables={"measurement"})
+spec.columns_for("line")       # exclude("substation_geo"): line geo is needed
+spec.columns_for("bus")        # exclude("geo", "substation_geo"): vn_kv isn't excluded anyway
+spec.loads_table("measurement")  # True
 ```
+
+- **The need wins.** An exclude doesn't leave out a needed column, `skip_tables` / `tables` / `results` don't leave out
+  a needed table. An exclusion in the base means "not needed by the caller", not "must not be loaded".
+- **Needs only add.** `require` unites them per table (`ALL` wins, includes are united) and raises for an `exclude`.
+  The order of `require` calls doesn't matter.
+- **Column needs and table needs are separate,** so code can need the node columns of every element table that is
+  loaded without forcing all element tables into a spec listing only a few.
+- **A needed paired column brings its partner** (`q_max_characteristic` / `q_min_characteristic`).
 
 ## Loading single tables
 
@@ -92,15 +107,15 @@ whether a table should be loaded; combine it with `LoadSpec.loads_table` and `re
 ```python
 from pandahub import resolve_projection
 
-spec = LoadSpec(default_columns=include("name", "length_km"))
-projection = resolve_projection(spec, "line", required=["from_bus", "to_bus"])
+spec = LoadSpec(default_columns=include("name", "length_km")).require({"line": include("from_bus", "to_bus")})
+projection = resolve_projection(spec, "line")
 # ['from_bus', 'index', 'length_km', 'name', 'net_id', 'to_bus']
 line = ph.load_table(0, "line", filter={"in_service": True}, projection=projection)
 ```
 
 - `resolve_projection` returns the MongoDB projection for one table: a list of columns to load (include), a
-  `{column: 0}` dict of columns to leave out (exclude), or `None` for all columns. `required` lists columns the
-  caller needs whatever the spec says, e.g. the node columns of a branch table.
+  `{column: 0}` dict of columns to leave out (exclude), or `None` for all columns. Columns the caller needs whatever
+  the base says go into the spec as needs (`require`).
 - `dtypes` (the `dtypes` of the network metadata, all tables) is optional. Pass it when loading several tables;
   without it, `load_table` reads it from the network metadata for each table that has rows.
 - `load_table` returns geo columns as dicts by default (`geo_mode="dict"`), unlike `get_network` (`"string"`).
@@ -118,7 +133,7 @@ exception: the tables that make up the subnet are always loaded.
   `{"area"}` loads a subnet without loads or generators.
 - **Columns:** the spec's selection applies to every table. The columns `get_subnet` reads itself are always loaded:
   the node columns of branches and node elements (e.g. `from_bus` / `to_bus`, `bus`) and `et` of the switches, as
-  with `get_network`.
+  with `get_network`. Both getters add them, and `get_subnet` its tables, as [needs](#needs) of the spec.
 - **Same tables for `get_network`:** `ph.topology_schema(sector).tables` returns the node, branch and node element
   tables of a sector (see [Topology](#topology)). Add them to `tables` to load the same tables with `get_network` as
   with `get_subnet`:
@@ -180,3 +195,7 @@ provides a subclass of it for the same table, and a stored component the hook do
   `load_into_net`. New code should use `load_table` / `load_into_net`.
 - `get_subnet(include_results=..., ignore_elements=...)` still works: the options are translated into a `LoadSpec`.
   As before, `ignore_elements` doesn't apply to node elements. They can't be combined with `load_spec`.
+- `get_subnet(additional_edge_filters=...)` is deprecated (removed in 0.6.0): add the table to the sector's topology
+  (`topology_schema` / `pipe_components`) and pass it in `add_edge_branches`.
+- Removed in 0.5.25 without deprecation (the `LoadSpec` API wasn't stable yet): `with_required` (use `require`), `merge`
+  (describe each consumer's reads as needs), the `required` parameter of `resolve_projection` (use `require`).

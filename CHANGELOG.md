@@ -1,5 +1,18 @@
 # Change Log
 
+## 0.5.25
+🛠 Improvements
+* `LoadSpec` gets needs: `needed_tables` (tables loaded whatever `tables`, `skip_tables` and `results` say) and `needs` (columns loaded whatever a table's selection says, if the table is loaded; `include` or `ALL`, never `exclude`). A load reads the spec's base plus the needs; when they disagree, the need wins. `spec.require(needs, tables=...)` adds needs (united per table, a needed paired column brings its partner), `spec.without_tables(...)` drops tables from a load, also needed ones, keeping their column selections (to split a load into several queries). See [LOADSPEC.md](LOADSPEC.md#needs)
+* `get_network` / `get_subnet` declare the columns they read themselves (node columns, switch `et` / `element`) and the subnet's tables as needs of the spec; no change in what they load
+
+⚠️ Breaking changes (the `LoadSpec` API isn't stable yet, so without a deprecation release)
+* removed `LoadSpec.with_required`: use `spec.require({table: include(*columns)})`
+* removed `LoadSpec.merge`: describe what each consumer reads as needs (`require`); `merge` also dropped the skipped tables when one spec listed `tables`
+* removed the `required` parameter of `resolve_projection`: put the columns into the spec with `require`
+
+⚠️ Deprecations
+* `get_subnet(additional_edge_filters=...)` (also through `get_subnet_by_name`): add the table to the sector's topology (`topology_schema` / `pipe_components`) and pass it in `add_edge_branches`; removed in 0.6.0
+
 ## 0.5.24
 🛠 Improvements
 * add `SwitchSchema` and `TopologySchema.switch`: the switching elements of a sector as data (table, the node they sit at, the type of node-to-node switches, the branch table per type, the conducting column). Set in `POWER_TOPOLOGY`; pipe topologies get `VALVE_SWITCH` when a pandapipes `Valve` is among the components
