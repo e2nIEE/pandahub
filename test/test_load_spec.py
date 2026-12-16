@@ -40,44 +40,75 @@ def test_exclude_without_names_is_all():
 
 
 @pytest.mark.parametrize(
-    ("a", "b", "expected"),
+    ("base", "need", "expected"),
     [
         (ALL, include("x"), ALL),
-        (exclude("x"), ALL, ALL),
         (include("x"), include("y"), include("x", "y")),
-        (exclude("x", "y"), exclude("y", "z"), exclude("y")),
+        (include("x"), ALL, ALL),
         (exclude("x", "y"), include("x"), exclude("y")),
-        (include("x", "y"), exclude("x", "y"), ALL),
+        (exclude("x"), include("x"), ALL),
     ],
 )
-def test_merge_columns(a, b, expected):
-    merged = LoadSpec(default_columns=a).merge(LoadSpec(default_columns=b))
-    assert merged.default_columns == expected
-    # merging is symmetric
-    assert LoadSpec(default_columns=b).merge(LoadSpec(default_columns=a)).default_columns == expected
+def test_needs_add_to_the_base_selection(base, need, expected):
+    spec = LoadSpec(default_columns=base).require({"line": need})
+    assert spec.columns_for("line") == expected
+    # other tables keep the base
+    assert spec.columns_for("bus") == base
 
 
-def test_merge_tables_and_results():
-    a = LoadSpec(tables=frozenset({"line"}), skip_tables=frozenset({"a*", "b*"}), results=False)
-    b = LoadSpec(tables=frozenset({"bus"}), skip_tables=frozenset({"b*"}), results=True)
-    merged = a.merge(b)
-    assert merged.tables == {"line", "bus"}
-    assert merged.skip_tables == {"b*"}
-    assert merged.results is True
-    assert a.merge(LoadSpec()).tables is None
+def test_needs_are_united():
+    spec = (
+        LoadSpec(default_columns=include())
+        .require({"bus": include("a"), "line": include("x")}, tables={"bus"})
+        .require({"bus": include("b"), "line": ALL}, tables={"line"})
+    )
+    assert spec.columns_for("bus") == include("a", "b")
+    assert spec.columns_for("line") == ALL
+    assert spec.needed_tables == {"bus", "line"}
 
 
-def test_merge_per_table_columns_uses_defaults_of_the_other_spec():
-    a = LoadSpec(default_columns=include("name"), columns={"line": include("length_km")})
-    b = LoadSpec(default_columns=include("geo"))
-    merged = a.merge(b)
-    assert merged.columns_for("line") == include("length_km", "geo")
-    assert merged.columns_for("bus") == include("name", "geo")
+def test_column_needs_dont_load_tables():
+    spec = LoadSpec(tables=frozenset({"bus"})).require({"load": include("bus")})
+    assert not spec.loads_table("load")
 
 
-def test_resolve_include_adds_index_and_required_columns():
-    spec = LoadSpec(default_columns=include("name"))
-    assert resolve_projection(spec, "line", required=["from_bus", "to_bus"]) == [
+def test_needed_tables_beat_every_table_rule():
+    spec = LoadSpec(
+        tables=frozenset({"bus"}),
+        skip_tables=frozenset({"connection_*", "res_*"}),
+        results=False,
+    ).require(tables={"connection_request", "res_bus", "load"})
+    assert all(spec.loads_table(t) for t in ("bus", "connection_request", "res_bus", "load"))
+    assert not spec.loads_table("line")
+    assert not spec.loads_table("res_line")
+
+
+def test_needs_cant_exclude():
+    with pytest.raises(ValueError, match="can't exclude"):
+        LoadSpec().require({"bus": exclude("geo")})
+    with pytest.raises(pydantic.ValidationError, match="can't exclude"):
+        LoadSpec(needs={"bus": exclude("geo")})
+
+
+def test_require_returns_a_new_spec():
+    spec = LoadSpec(results=False)
+    required = spec.require({"bus": include("name")}, tables={"bus"})
+    assert required.results is False
+    assert spec.needs == {}
+    assert spec.needed_tables == frozenset()
+
+
+def test_without_tables_splits_off_tables_but_keeps_their_columns():
+    spec = LoadSpec(default_columns=include("name")).require({"area": include("type")}, tables={"area"})
+    split = spec.without_tables("area")
+    assert not split.loads_table("area")
+    assert spec.loads_table("area")
+    assert split.columns_for("area") == spec.columns_for("area") == include("name", "type")
+
+
+def test_resolve_include_adds_index_columns():
+    spec = LoadSpec(default_columns=include("name")).require({"line": include("from_bus", "to_bus")})
+    assert resolve_projection(spec, "line") == [
         "from_bus",
         "index",
         "name",
@@ -86,9 +117,11 @@ def test_resolve_include_adds_index_and_required_columns():
     ]
 
 
-def test_resolve_exclude_never_drops_index_or_required_columns():
-    spec = LoadSpec(default_columns=exclude("geo", "index", "net_id", "from_bus"))
-    assert resolve_projection(spec, "line", required=["from_bus"]) == {"geo": 0}
+def test_resolve_exclude_never_drops_index_or_needed_columns():
+    spec = LoadSpec(default_columns=exclude("geo", "index", "net_id", "from_bus")).require(
+        {"line": include("from_bus")}
+    )
+    assert resolve_projection(spec, "line") == {"geo": 0}
     assert resolve_projection(LoadSpec(default_columns=exclude("index")), "line") is None
 
 
@@ -102,9 +135,9 @@ def test_resolve_paired_columns_together():
     assert resolve_projection(LoadSpec(default_columns=exclude("q_min_characteristic")), "gen") == dict.fromkeys(
         pair, 0
     )
-    # a required column keeps its partner as well
-    spec = LoadSpec(default_columns=exclude(*pair))
-    assert resolve_projection(spec, "gen", required=["q_max_characteristic"]) is None
+    # a needed column keeps its partner as well
+    spec = LoadSpec(default_columns=exclude(*pair)).require({"gen": include("q_max_characteristic")})
+    assert resolve_projection(spec, "gen") is None
 
 
 def test_with_columns_returns_a_new_spec():
@@ -122,48 +155,6 @@ def test_with_skip_tables_adds_patterns_and_returns_a_new_spec():
     assert changed.loads_table("line")
     assert changed.tables == spec.tables
     assert spec.skip_tables == {"res_*"}
-
-
-@pytest.mark.parametrize(
-    ("selection", "expected"),
-    [
-        (include("name"), include("name", "bus")),
-        (exclude("bus", "geo"), exclude("geo")),
-        (exclude("bus"), ALL),
-        (ALL, ALL),
-    ],
-)
-def test_with_required(selection, expected):
-    spec = LoadSpec(columns={"load": selection}, results=False)
-    required = spec.with_required("load", "bus")
-    assert required.columns_for("load") == expected
-    assert required.results is False
-    assert spec.columns_for("load") == selection
-
-
-def test_with_required_starts_from_the_default_columns():
-    spec = LoadSpec(default_columns=include("name"))
-    required = spec.with_required("bus", "substation")
-    assert required.columns_for("bus") == include("name", "substation")
-    assert required.columns_for("line") == include("name")
-
-
-def _loads(projection: list[str] | dict[str, int] | None, column: str) -> bool:
-    """Return whether a projection of ``resolve_projection`` loads a column."""
-    if projection is None:
-        return True
-    return column in projection if isinstance(projection, list) else column not in projection
-
-
-def test_with_required_survives_merge():
-    required = LoadSpec(default_columns=include("name")).with_required("bus", "substation")
-    for other in (
-        LoadSpec(default_columns=include("geo")),
-        LoadSpec(default_columns=exclude("substation")),
-        LoadSpec(columns={"bus": exclude("substation", "geo")}),
-    ):
-        assert _loads(resolve_projection(required.merge(other), "bus"), "substation")
-        assert _loads(resolve_projection(other.merge(required), "bus"), "substation")
 
 
 def test_spec_is_immutable():

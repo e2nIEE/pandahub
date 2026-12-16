@@ -45,7 +45,7 @@ from pandahub.lib.database_toolbox import (
     serialize_object_data,
 )
 from pandahub.lib.datatypes import DATATYPES
-from pandahub.lib.load_spec import LoadSpec, resolve_projection
+from pandahub.lib.load_spec import Columns, LoadSpec, include, resolve_projection
 from pandahub.lib.mongodb_indexes import MONGODB_INDEXES
 from pandahub.lib.settings import pandahub_settings as ph_settings
 from pandahub.lib.topology import (
@@ -909,6 +909,9 @@ class PandaHub:
         db = self._get_project_database()
         meta = self._get_network_metadata(db, net_id)
         topology = self._net_topology(meta)
+        # the node columns (and the type of switches), as get_subnet loads them;
+        # column needs only: the tables follow the spec literally
+        load_spec = load_spec.require(_topology_needs(topology))
 
         package = pp if meta.get("sector", "power") == "power" else pps
         net = package.create_empty_network()
@@ -919,8 +922,7 @@ class PandaHub:
             el = self._element_name_of_collection(collection_name)
             if not load_spec.loads_table(el):
                 continue
-            # the node columns (and the type of switches), as get_subnet loads them
-            projection = resolve_projection(load_spec, el, _topology_columns(topology, el))
+            projection = resolve_projection(load_spec, el)
             # via the overridable loader; columns / exclude_columns only if set, so
             # subclasses overriding it without them keep working
             projection_args = {}
@@ -1050,8 +1052,10 @@ class PandaHub:
         additional_filters : dict[str, Callable[[PandaNet], dict]] | None, optional
             Tables loaded with a filter built from the net loaded so far.
         additional_edge_filters : dict | None, optional
-            Additional branch tables: ``(node columns, add as edge branch, filter
-            function, node getter)`` per table.
+            Deprecated, to be removed in 0.6.0: add the table to the sector's
+            topology (``topology_schema`` / ``pipe_components``) and pass it in
+            ``add_edge_branches``. Additional branch tables: ``(node columns, add as
+            edge branch, filter function, node getter)`` per table.
         return_edge_branch_nodes : bool, optional
             Also return the nodes beyond the branches at the border of the subnet.
         load_spec : LoadSpec | None, optional
@@ -1088,6 +1092,13 @@ class PandaHub:
             additional_filters = {}
         if additional_edge_filters is None:
             additional_edge_filters = {}
+        elif additional_edge_filters:
+            warnings.warn(
+                "get_subnet(additional_edge_filters=...) is deprecated and will be removed in 0.6.0: add the table "
+                "to the sector's topology (topology_schema / pipe_components) and pass it in add_edge_branches",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         filtered_elements = set(additional_filters.keys()) | set(additional_edge_filters.keys())
         net = pp.create_empty_network() if is_power else pps.create_empty_network()
         (
@@ -1111,8 +1122,8 @@ class PandaHub:
 
         load_args = {"dtypes": dtypes, "variant": variant, "geo_mode": geo_mode}
 
-        def load(table: str, filter: dict | None, required: Iterable[str] = ()) -> None:  # noqa: A002
-            projection = resolve_projection(load_spec, table, required)
+        def load(table: str, filter: dict | None) -> None:  # noqa: A002
+            projection = resolve_projection(load_spec, table)
             self.load_into_net(net, table, net_id, filter=filter, projection=projection, **load_args)
 
         # Add buses with filter
@@ -1133,6 +1144,17 @@ class PandaHub:
             if filter_func is not None:
                 special_filters[tbl] = filter_func
             get_nodes_func[tbl] = node_getter if node_getter is not None else get_nodes_from_element
+        # the loader's needs: the subnet's tables, and the columns it reads to build it
+        # (require unites the columns of a table listed twice)
+        subnet_tables = {node_name, *branch_tables}
+        for table, cols in zip(branch_tables, branch_node_cols, strict=False):
+            load_spec = load_spec.require({table: include(*cols)})
+        load_spec = load_spec.require({element: include(node_name) for element in node_elements})
+        if switch is not None:
+            switch_columns = include(switch.node_column, switch.element_column, switch.type_column)
+            load_spec = load_spec.require({switch.table: switch_columns})
+            subnet_tables.add(switch.table)
+        load_spec = load_spec.require(tables=subnet_tables)
         branch_nodes = set()
         for branch_name, node_cols in zip(branch_tables, branch_node_cols, strict=False):
             if branch_name == "line" and line_filter is not None:
@@ -1146,8 +1168,7 @@ class PandaHub:
                 branch_filter = {operator: [{b: {"$in": nodes}} for b in node_cols]}
                 if branch_name in special_filters:
                     branch_filter = special_filters[branch_name](branch_filter)
-            switch_columns = (switch.type_column,) if switch is not None and branch_name == switch.table else ()
-            load(branch_name, branch_filter, (*node_cols, *switch_columns))
+            load(branch_name, branch_filter)
             get_nd_func = get_nodes_func[branch_name]
             branch_nodes.update(set(chain.from_iterable(get_nd_func(net, branch_name, node_cols))))
         branch_nodes_outside = []
@@ -1163,11 +1184,11 @@ class PandaHub:
             # the switches at the ends of the loaded branches
             branch_filter = branch_switch_filter(switch, net)
             if branch_filter is not None:
-                load(switch.table, branch_filter, (switch.node_column, switch.element_column, switch.type_column))
+                load(switch.table, branch_filter)
         # add all node elements that are connected to buses within the network
         for element in node_elements:
             if load_spec.loads_table(element):
-                load(element, None if full_net else {node_name: {"$in": nodes}}, (node_name,))
+                load(element, None if full_net else {node_name: {"$in": nodes}})
         # Add elements for which the user has provided a filter function
         for element, filter_func in additional_filters.items():
             if load_spec.loads_table(element):
@@ -3689,6 +3710,27 @@ def get_nodes_from_switches(switch: SwitchSchema, net: PandaNet, _table: str, _n
     switches = net[switch.table]
     node_to_node = switches[switch.type_column] == switch.node_type
     return [switches[switch.node_column].to_numpy(), switches.loc[node_to_node, switch.element_column].to_numpy()]
+
+
+def _topology_needs(topology: TopologySchema) -> dict[str, Columns]:
+    """Return the columns a load reads to know the topology, per table: node columns and the switch type.
+
+    Parameters
+    ----------
+    topology : TopologySchema
+        Topology of the network.
+
+    Returns
+    -------
+    dict[str, Columns]
+        ``include`` of ``_topology_columns`` per table that has some.
+    """
+    needs = {}
+    for table in topology.tables | ({topology.switch.table} if topology.switch is not None else set()):
+        columns = _topology_columns(topology, table)
+        if columns:
+            needs[table] = include(*columns)
+    return needs
 
 
 def _topology_columns(topology: TopologySchema, table: str) -> tuple[str, ...]:
