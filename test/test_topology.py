@@ -2,6 +2,7 @@ import pandapipes as pps
 import pandapipes.networks as nw_pps
 import pytest
 from pandapipes.component_models import ExtGrid, Junction, Pipe, PressureControlComponent, Sink, Valve
+from pandapipes.component_models.abstract_models import BranchComponent
 
 from pandahub import (
     POWER_TOPOLOGY,
@@ -13,7 +14,7 @@ from pandahub import (
     set_component_list,
 )
 from pandahub.lib.topology import merge_components, stored_components_in_use
-from test.custom_components import CustomPressControl, CustomSink
+from test.custom_components import CustomPressControl, CustomSink, CustomTwoLoopBranch
 
 # --- pure functions ---------------------------------------------------------
 
@@ -86,6 +87,24 @@ def test_with_components_replaces_and_adds_tables():
     assert list(schema.branches) == ["pipe", "valve"]
     moved = TopologySchema("junction", {"x": ("a", "b")}, ("y",)).with_components([])
     assert moved == TopologySchema("junction", {"x": ("a", "b")}, ("y",))
+
+
+@pytest.mark.skipif(
+    not hasattr(BranchComponent, "from_to_node_col_tuples"), reason="pandapipes < 0.19 has no multi-pair branches"
+)
+def test_with_components_takes_all_node_columns_of_a_multi_pair_branch():
+    # from_to_node_cols raises for a branch with several (from, to) pairs
+    with pytest.raises(ValueError, match="more than two junctions"):
+        CustomTwoLoopBranch.from_to_node_cols()
+    schema = pipe_topology([Junction, Pipe, CustomTwoLoopBranch])
+    assert schema.branches["custom_two_loop_branch"] == (
+        "from_junction_a",
+        "to_junction_a",
+        "from_junction_b",
+        "to_junction_b",
+    )
+    # single-pair branches are unchanged
+    assert schema.branches["pipe"] == ("from_junction", "to_junction")
 
 
 def test_merge_components_by_table():

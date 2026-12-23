@@ -16,6 +16,7 @@ the end of a branch, depending on their type column.
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -123,10 +124,10 @@ class TopologySchema:
         """Return a copy in which pandapipes components define their tables.
 
         A component replaces the entry of its table (or adds one): a branch component
-        becomes a branch with its ``from_to_node_cols``, a node element component a node
-        element. Other components leave the schema unchanged. A pandapipes ``Valve``
-        (or a subclass) also becomes the ``switch`` (``VALVE_SWITCH``), as long as no
-        other switch is set.
+        becomes a branch with its node columns (``branch_node_columns``), a node element
+        component a node element. Other components leave the schema unchanged. A
+        pandapipes ``Valve`` (or a subclass) also becomes the ``switch``
+        (``VALVE_SWITCH``), as long as no other switch is set.
 
         Parameters
         ----------
@@ -146,7 +147,7 @@ class TopologySchema:
             if issubclass(component, Valve) and switch is None:
                 switch = VALVE_SWITCH
             if issubclass(component, BranchComponent):
-                branches[table] = tuple(component.from_to_node_cols())
+                branches[table] = branch_node_columns(component)
                 if table in node_elements:
                     node_elements.remove(table)
             elif issubclass(component, NodeElementComponent):
@@ -154,6 +155,29 @@ class TopologySchema:
                 if table not in node_elements:
                     node_elements.append(table)
         return TopologySchema(self.node, branches, tuple(node_elements), switch)
+
+
+def branch_node_columns(component: type[BranchComponent]) -> tuple[str, ...]:
+    """Return the node columns of a branch component.
+
+    pandapipes >= 0.19 lists the (from, to) columns of each edge of a component in
+    ``from_to_node_col_tuples``, also for components connecting more than two
+    junctions (e.g. a heat transformer between a primary and a secondary loop), for
+    which ``from_to_node_cols`` raises. Older versions only have ``from_to_node_cols``.
+
+    Parameters
+    ----------
+    component : type[BranchComponent]
+        Branch component class.
+
+    Returns
+    -------
+    tuple[str, ...]
+        The node columns of all edges, each once, in the order of the edges.
+    """
+    if hasattr(component, "from_to_node_col_tuples"):
+        return tuple(dict.fromkeys(chain.from_iterable(component.from_to_node_col_tuples())))
+    return tuple(component.from_to_node_cols())
 
 
 VALVE_SWITCH = SwitchSchema(

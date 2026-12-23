@@ -1,5 +1,9 @@
 # Change Log
 
+## 0.5.26
+🛠 Improvements
+* pipe topologies support pandapipes branch components with several (from, to) junction pairs (pandapipes >= 0.19); their node columns are all included
+
 ## 0.5.25
 🛠 Improvements
 * `LoadSpec` gets needs: `needed_tables` (tables loaded whatever `tables`, `skip_tables` and `results` say) and `needs` (columns loaded whatever a table's selection says, if the table is loaded; `include` or `ALL`, never `exclude`). A load reads the spec's base plus the needs; when they disagree, the need wins. `spec.require(needs, tables=...)` adds needs (united per table, a needed paired column brings its partner), `spec.without_tables(...)` drops tables from a load, also needed ones, keeping their column selections (to split a load into several queries). See [LOADSPEC.md](LOADSPEC.md#needs)
